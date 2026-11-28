@@ -21,10 +21,13 @@ npm run dev                   # server :8787 + web :5173，打开 http://localho
 
 | 配置 | 用途 |
 |---|---|
-| `ARK_API_KEY` | Seedance 2.0 Fast / Mini 视频生成；也可作为创作 Agent 的 LLM（Doubao，默认 `doubao-seed-2-1-pro-260915`） |
+| `ARK_API_KEY` | Seedance 2.0 Fast / Mini 视频生成；同一个 Key 也可作为创作 Agent 的 LLM（方舟上的 Doubao / DeepSeek / Kimi） |
 | `SAND_API_KEY` | MAGI-2 视频生成（目前为邀请制 Beta） |
-| `ANTHROPIC_API_KEY` | 可选：用 Claude（默认 `claude-opus-5-5`）作为创作 Agent 的 LLM |
+| `DEEPSEEK_API_KEY` / `MOONSHOT_API_KEY` / `ANTHROPIC_API_KEY` / `GEZI_API_KEY` | 可选：DeepSeek、Kimi、Anthropic、格子 API 作为创作 Agent 的 LLM |
+| `AWS_BEARER_TOKEN_BEDROCK` 或 `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` | 可选：Amazon Bedrock（Mantle / Runtime 两个端点）上的 GPT-6 系列与 Claude |
 | `PUBLIC_BASE_URL` | 可选：Seedance 的参考视频只接受公网 URL。要用本地上传的视频做参考/编辑/延长时需要配置 |
+
+所有 LLM 渠道都可以在「设置」页配置：选择渠道与模型（预置 / 在线拉取 / 自定义 ID）、修改各协议的 Endpoint 或单个模型的 Endpoint，并一键"保存并测试"。完整变量见 [`.env.example`](.env.example)。
 
 ## 功能一览
 
@@ -37,7 +40,7 @@ npm run dev                   # server :8787 + web :5173，打开 http://localho
     - **节点检查器**：剧情与分支（条件、数值变化、编剧 Agent 改写），以及片段的 ①分镜 ②素材 ③视频脚本 ④生成。
 - **提示词工坊**：在项目之外单独使用的改写工具，接受任意朴素提示词和多模态素材，输出标准化脚本，可直接生成视频。
 - **试玩**：按剧情树逐片段播放，在抉择点做选择；未满足条件的选项会被锁定或隐藏；带变量调试面板，可回退上一步，支持多结局。
-- **设置**：配置 LLM 与视频模型 Key、模型 ID 和模拟模式，并可测试连通性。
+- **设置**：配置创作 Agent 的 LLM 渠道（7 个渠道、模型选择、Endpoint 修正）、视频模型 Key、模型 ID 和模拟模式，并可逐个测试连通性。
 
 ## 创作 Harness 设计
 
@@ -64,13 +67,36 @@ npm run dev                   # server :8787 + web :5173，打开 http://localho
    - 内容规范：抽象情绪、高爆发动作、台词语言混用、人物超过 4 人
    - 参数：素材数量和组合超限、时长/分辨率越界、提示词长度
 
-LLM 输出采用结构化 JSON（方舟 `response_format: json_schema` / Claude `output_config.format`）。输出先经过 Zod 校验，失败时自动带上错误信息修复一次。没有配置 LLM 时，降级到规则引擎，提供结构化拼装、事件拆镜、情绪外化和约束包。
+LLM 输出采用结构化 JSON（OpenAI 兼容渠道用 `response_format`，Claude 用 `output_config.format`，详见下一节）。输出先经过 Zod 校验，失败时自动带上错误信息修复一次。没有配置 LLM 时，降级到规则引擎，提供结构化拼装、事件拆镜、情绪外化和约束包。
 
 **片段承接**（解决多片段画面连续性）：
 - 参考承接：上一片段的尾帧作为 `@图片1` 首帧参考，可以和角色、场景参考共存。
 - 首帧承接（严格）：上一片段的尾帧作为 `first_frame`，以图生视频方式生成。
 
 Seedance 直接返回尾帧（`return_last_frame`）；MAGI-2 的尾帧由 ffmpeg 抽取。批量生成时会按依赖关系等待上一片段完成，再提交下一个片段。
+
+## 创作 Agent 的 LLM 渠道
+
+`shared/llm.ts` 是渠道与模型目录，每个预置模型的参数都按对应渠道的官方文档配置（核对来源见 [`docs/research.md` §4](docs/research.md)）。`server/src/llm/` 按协议分发：OpenAI 兼容 Chat Completions 走自带的 HTTP 客户端，Claude 一律走官方 SDK（`@anthropic-ai/sdk`、`@anthropic-ai/bedrock-sdk`）。
+
+| 渠道 | 协议与默认 Endpoint | 鉴权 | 预置模型 |
+|---|---|---|---|
+| 火山方舟 | Chat API `https://ark.cn-beijing.volces.com/api/v3` | ARK API Key（与视频共用） | Doubao Seed 2.1 Pro / Lite；DeepSeek V4.1 Flash、V4.1 Flash Economy、V4 Pro、V4 Flash；Kimi K3.1 Pro |
+| DeepSeek 开放平台 | `https://api.deepseek.com` | Bearer | `deepseek-flash`（V4.1 Flash）、`deepseek-v4-pro` |
+| Kimi 开放平台 | `https://api.moonshot.cn/v1` | Bearer | `kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed`、`kimi-k3`；`kimi-k2.6`、`kimi-k2.7-code`（2026-12 下线） |
+| Anthropic | `https://api.anthropic.com` | API Key（官方 SDK） | Claude Opus 5.5、Sonnet 5.5、Haiku 5.5 |
+| Bedrock · Mantle | GPT：`https://bedrock-mantle.{region}.api.aws/openai/v1`；Claude：`…/anthropic` | Bedrock API Key（Bearer）或 SigV4（`bedrock-mantle`） | GPT-6.1 Sol、GPT-6 Sol、GPT-6 Astra、GPT-6 Luna、Claude Opus 5.5、Claude Sonnet 5 |
+| Bedrock · Runtime | GPT：`https://bedrock-runtime.{region}.amazonaws.com/openai/v1`；Claude：InvokeModel | Bedrock API Key（Bearer）或 SigV4（`bedrock`） | GPT-6.2 Sol、GPT-6.2 Astra、GPT-6.1 Terra、GPT-6.1 Sol、Claude Opus 5.5、Sonnet 5.5、Haiku 5.5 |
+| 格子 API | OpenAI 兼容 `https://api.geziapi.com/v1`；Claude 原生 `https://api.geziapi.com` | Bearer `sk-…` | GPT-5.5、GPT-5.4、Claude Opus 4.6、Claude Sonnet 4.6、DeepSeek V3.2（以模型广场为准，可在线拉取） |
+
+按渠道规范处理的参数：
+- **结构化输出**：方舟、Kimi、Bedrock GPT、格子 GPT 用 `response_format: json_schema`（`strict: true`）；DeepSeek 官方和 Kimi K2.x 只支持 `json_object`，平台会把 JSON Schema 写进系统提示词（DeepSeek 要求提示词含 json 字样）；Claude 用 `output_config.format`。
+- **推理强度**：方舟 Doubao 用 `reasoning_effort`（minimal 关闭思考）；DeepSeek、Kimi K3（及方舟上的 DeepSeek / Kimi）只有 low/high/max 三档有效；Bedrock GPT-6 系列为 none–max；Claude 用 `output_config.effort`。Kimi K3.1 Pro 不传 `thinking`，`temperature` 等固定参数一律不传。
+- **输出长度**：Kimi 与 Bedrock GPT 用 `max_completion_tokens`；思维链计入输出长度的模型（方舟 DeepSeek V4.1 Flash、DeepSeek 官方、Kimi、Bedrock GPT）默认预算 65536。
+- **流式**：Bedrock 上 GPT-6 Sol / Luna / Astra、GPT-6.2 Astra、GPT-6.1 Terra 的 JSON Schema 只支持非流式，平台对这些模型改用非流式请求（HTTP 超时放宽到 20 分钟）。
+- **模型 ID**：Bedrock Runtime 上 GPT 与 Claude 都要用跨区域推理配置文件 ID（`global.` / `us.`），Mantle 上用 `openai.` / `anthropic.` 前缀的模型 ID。
+- **服务端 fallbacks**：只有 Anthropic 官方 API 的 Opus 5.5 启用；Bedrock 与第三方网关不支持，不发送。
+- **降级**：渠道以 400 拒绝某个参数时，自动按"JSON Schema → JSON 模式（去掉推理强度）→ 提示词约束"逐级重试，适配自定义模型和聚合网关。
 
 ## 视频模型接入
 
@@ -84,10 +110,10 @@ MAGI-2 没有公开的提示词指南，因此沿用同一套工程化脚本结�
 ## 目录结构
 
 ```
-shared/            前后端共用：类型、模型能力表、脚本编译器与 Lint、剧情树工具、素材解析
+shared/            前后端共用：类型、视频模型能力表、LLM 渠道与模型目录（llm.ts）、脚本编译器与 Lint、剧情树工具、素材解析
 server/src/
   harness/         创作 Agent：knowledge.ts（规则知识库）、schemas.ts、stages.ts
-  llm/             LLM 适配层（方舟 Doubao / Anthropic Claude）
+  llm/             LLM 适配层：target.ts（解析渠道/模型/Endpoint）、openai.ts（OpenAI 兼容）、anthropic.ts（Claude 官方 SDK）、http.ts（SigV4）
   video/           视频模型适配器（Seedance / MAGI-2 / Mock）、任务轮询与转存
   routes.ts        REST + NDJSON 流式接口
   demo.ts          示例项目
@@ -101,7 +127,7 @@ data/              运行数据（SQLite、上传素材、生成视频；已 git
 ## 测试
 
 ```bash
-npm test          # 编译器/Lint/剧情树单元测试 + Seedance/MAGI-2/方舟 LLM 假服务集成测试
+npm test          # 编译器/Lint/剧情树单元测试 + Seedance/MAGI-2 假服务集成测试 + 7 个 LLM 渠道的请求参数测试
 npm run typecheck
 ```
 

@@ -1,4 +1,4 @@
-// LLM 各阶段输出结构（全部字段必填，便于方舟/Claude 的结构化输出严格模式）
+// LLM 各阶段输出结构（全部字段必填，便于各渠道 JSON Schema 严格模式（strict））
 import { z } from 'zod';
 
 export const PlanSchema = z.object({

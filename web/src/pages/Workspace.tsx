@@ -65,7 +65,7 @@ function Shell() {
     autoran.current = true;
     setParams({}, { replace: true });
     if (!meta.llm.available) {
-      pushLog('Agent', '未配置 LLM，跳过自动创作。请在「设置」中配置 Doubao 或 Claude，或手动搭建剧情树。', 'error');
+      pushLog('Agent', '未配置 LLM，跳过自动创作。请在「设置」中配置 LLM 渠道，或手动搭建剧情树。', 'error');
       return;
     }
     (async () => {

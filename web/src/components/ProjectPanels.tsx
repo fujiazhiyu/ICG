@@ -44,7 +44,7 @@ export function PlanPanel() {
             {p.logline ? '重新策划' : '生成策划案'}
           </Button>
         </div>
-        {!meta?.llm.available && <div className="mt-1.5 text-[11px] text-amber-300">需要在「设置」中配置 LLM（Doubao 或 Claude）</div>}
+        {!meta?.llm.available && <div className="mt-1.5 text-[11px] text-amber-300">需要在「设置」中配置创作 Agent 的 LLM 渠道</div>}
       </div>
 
       <Field label="作品名">

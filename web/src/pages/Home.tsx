@@ -132,7 +132,7 @@ export default function Home() {
           </div>
           {meta && !meta.llm.available && (
             <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200">
-              尚未配置 LLM：自动创作需要 Doubao（火山方舟）或 Claude。你仍然可以 <Link to="/settings" className="underline">去设置</Link>、体验示例项目，或在提示词工坊中使用规则引擎。
+              尚未配置 LLM：自动创作需要一个 LLM 渠道（火山方舟、DeepSeek、Kimi、Anthropic、Amazon Bedrock 或格子 API）。你仍然可以 <Link to="/settings" className="underline">去设置</Link>、体验示例项目，或在提示词工坊中使用规则引擎。
             </div>
           )}
         </div>

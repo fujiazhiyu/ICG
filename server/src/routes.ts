@@ -10,9 +10,10 @@ import type { Material, Project, VideoModelKey, VideoParams } from '../../shared
 import { VIDEO_MODELS } from '../../shared/models';
 import { deriveTaskType, tokenizeMaterials } from '../../shared/compiler';
 import { newProject, uid } from '../../shared/graph';
-import { UPLOAD_DIR, getFfmpeg, publicSettings, saveStored, settings, type StoredSettings } from './config';
+import { UPLOAD_DIR, getFfmpeg, publicSettings, saveStored, settings, type SettingsPatch as SettingsPatchType } from './config';
 import * as db from './db';
-import { llmAvailable, llmJson, llmLabel } from './llm';
+import { listChannelModels, llmAvailable, llmJson, llmLabel } from './llm';
+import { LLM_CHANNELS, type LlmChannelKey } from '../../shared/llm';
 import { runGraph, runPlan, runReviseNode, runScript, runStoryboard, scriptRequestForSegment, type Emit } from './harness/stages';
 import { createGeneration, pollOnce } from './video/service';
 import { buildDemoProject } from './demo';
@@ -68,25 +69,42 @@ api.get(
 
 api.get('/settings', wrap(() => publicSettings()));
 
+const PROTOCOLS = ['openai-chat', 'anthropic-messages', 'bedrock-invoke'] as const;
+const CHANNEL_KEYS = Object.keys(LLM_CHANNELS) as [LlmChannelKey, ...LlmChannelKey[]];
+const KEY_FIELDS = ['arkApiKey', 'anthropicApiKey', 'deepseekApiKey', 'moonshotApiKey', 'geziApiKey', 'bedrockApiKey', 'awsAccessKeyId', 'awsSecretAccessKey', 'awsSessionToken'] as const;
+
 const SettingsPatch = z.object({
-  llmProvider: z.enum(['auto', 'ark', 'anthropic', 'none']).optional(),
-  arkApiKey: z.string().optional(),
+  llmChannel: z.enum(['auto', 'none', ...CHANNEL_KEYS]).optional(),
+  llmModels: z
+    .partialRecord(z.enum(CHANNEL_KEYS), z.object({ model: z.string(), protocol: z.enum(PROTOCOLS).optional(), endpoint: z.string().optional() }))
+    .optional(),
+  llmEndpoints: z.partialRecord(z.enum(CHANNEL_KEYS), z.partialRecord(z.enum(PROTOCOLS), z.string())).optional(),
+  bedrockMantleRegion: z.string().regex(/^[a-z0-9-]*$/, 'AWS 区域格式如 us-east-1').optional(),
+  bedrockRuntimeRegion: z.string().regex(/^[a-z0-9-]*$/, 'AWS 区域格式如 us-east-1').optional(),
+  ...Object.fromEntries(KEY_FIELDS.map((k) => [k, z.string().optional()])),
   sandApiKey: z.string().optional(),
-  anthropicApiKey: z.string().optional(),
-  arkLlmModel: z.string().optional(),
-  anthropicModel: z.string().optional(),
   arkBaseUrl: z.string().optional(),
   sandBaseUrl: z.string().optional(),
   publicBaseUrl: z.string().optional(),
   modelIds: z.record(z.string(), z.string()).optional(),
   mockVideo: z.boolean().nullable().optional(),
+  clearKeys: z.array(z.enum([...KEY_FIELDS, 'sandApiKey'])).optional(),
 });
 api.put(
   '/settings',
   wrap(async (req) => {
-    const patch = SettingsPatch.parse(req.body) as StoredSettings;
+    const patch = SettingsPatch.parse(req.body) as SettingsPatchType;
     saveStored(patch);
     return publicSettings();
+  }),
+);
+
+/** 拉取渠道在线模型列表 */
+api.post(
+  '/llm/models',
+  wrap(async (req) => {
+    const channel = z.enum(CHANNEL_KEYS).parse(req.body?.channel);
+    return { models: await listChannelModels(channel) };
   }),
 );
 
@@ -96,8 +114,18 @@ api.post(
     const target = String(req.body?.target);
     const s = settings();
     if (target === 'llm') {
-      const r = await llmJson({ name: 'ping', system: '你是连通性测试助手。', user: '请回复 ok=true，并用一句中文问好。', schema: z.object({ ok: z.boolean(), reply: z.string() }), effort: 'low', maxTokens: 2000 });
-      return { ok: true, message: `${llmLabel()}：${r.data.reply}` };
+      const channel = req.body?.channel ? z.enum(CHANNEL_KEYS).parse(req.body.channel) : undefined;
+      const t0 = Date.now();
+      const r = await llmJson({
+        name: 'ping',
+        system: '你是连通性测试助手。只输出 JSON。',
+        user: '请回复 ok=true，并用一句中文问好。',
+        schema: z.object({ ok: z.boolean(), reply: z.string() }),
+        effort: 'low',
+        maxTokens: 8000,
+        channel,
+      });
+      return { ok: true, message: `${llmLabel(channel)}（${r.model}，${((Date.now() - t0) / 1000).toFixed(1)}s${r.repaired ? '，经过一次修复' : ''}）：${r.data.reply}` };
     }
     if (target === 'ark') {
       if (!s.arkApiKey) throw new Error('未配置 ARK_API_KEY');

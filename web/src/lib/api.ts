@@ -1,6 +1,7 @@
 import type { Generation, Project, ProjectSummary, PublicSettings } from '../../../shared/types';
 import type { VideoModelSpec } from '../../../shared/models';
 import type { GenInput } from '../../../shared/inputs';
+import type { LlmProtocol } from '../../../shared/llm';
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -38,7 +39,8 @@ export const api = {
   meta: () => req<Meta>('GET', '/api/meta'),
   settings: () => req<PublicSettings>('GET', '/api/settings'),
   saveSettings: (patch: Record<string, unknown>) => req<PublicSettings>('PUT', '/api/settings', patch),
-  testSettings: (target: 'llm' | 'ark' | 'sand') => req<{ ok: boolean; message: string }>('POST', '/api/settings/test', { target }),
+  testSettings: (target: 'llm' | 'ark' | 'sand', channel?: string) => req<{ ok: boolean; message: string }>('POST', '/api/settings/test', { target, channel }),
+  llmModels: (channel: string) => req<{ models: { id: string; protocol: LlmProtocol }[] }>('POST', '/api/llm/models', { channel }),
   projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
   project: (id: string) => req<Project>('GET', `/api/projects/${id}`),
   createProject: (p: Partial<Project>) => req<Project>('POST', '/api/projects', p),

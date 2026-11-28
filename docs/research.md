@@ -72,3 +72,50 @@
 - 首/尾帧：官方 **Ark 兼容接口** `POST /compatible/ark/api/v3/contents/generations/tasks`（原生接口不支持 role）。不得传 `watermark`、`return_last_frame` 等字段。
 - 规格：1080p，4–30 秒，图 10 / 视频 5（总 ≤30s）/ 音频 5（总 ≤30s）；限流 20 次/分钟创建、5 个并发；价格 0.08 USD/秒。
 - 现状：**邀请制 Beta**，暂不支持自助充值。
+
+## 4. 创作 Agent 的 LLM 渠道（2026-11-28 核对）
+
+平台的预置参数全部来自以下官方文档；`server/test/llm.test.ts` 用本地假服务逐条校验请求的 URL、鉴权头与请求体。
+
+### 4.1 火山方舟（DeepSeek / Kimi / Doubao）
+来源：[模型列表](https://ark.volcengine.com/region:cn-beijing/docs/model-list)、[Chat API](https://ark.volcengine.com/region:cn-beijing/docs/chat-api)、[深度思考](https://ark.volcengine.com/region:cn-beijing/docs/deep-thinking)、[结构化输出](https://ark.volcengine.com/region:cn-beijing/docs/structured-output-beta)
+
+- DeepSeek 系列 Model ID：`deepseek-v4-1-flash-261017`、`deepseek-v4-1-flash-260910`、`deepseek-v4-1-flash-economy-261017`、`deepseek-v4-pro-ga-260813`、`deepseek-v4-flash-ga-260731`；Kimi：`kimi-k3-1-pro-261024`。均支持深度思考、工具调用、结构化输出。
+- `reasoning_effort` 映射：DeepSeek V4.1 Flash 系列 none 关闭思考、minimal→low、medium/xhigh→high；DeepSeek V4 Pro/Flash GA none/minimal 关闭、medium→low；Kimi K3.1 Pro 始终思考、**不使用 `thinking` 参数**、low/medium→low。
+- `max_tokens`：DeepSeek V4.1 Flash 系列同时限制回答与思维链（默认 128K）；其他模型只限制回答长度。
+- Kimi K3.1 Pro 的 `temperature` 固定 1.0、`presence_penalty` 固定 0，传其他值会报错；doubao-seed-2.0 及后续、deepseek-v4.1-flash 不支持 `presence_penalty`。
+
+### 4.2 DeepSeek 开放平台
+来源：[首次调用 API](https://api-docs.deepseek.com/zh-cn/)、[模型 & 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing)、[JSON Output](https://api-docs.deepseek.com/zh-cn/guides/json_mode)、[思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode)、[Chat Completion](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion)
+
+- Base URL `https://api.deepseek.com`（Anthropic 格式为 `/anthropic`）；模型 `deepseek-flash`（V4.1 Flash 1017）、`deepseek-v4-pro`（V4 Pro 0813）。旧名 `deepseek-chat` / `deepseek-reasoner` 已于 2026-07-24 停用。
+- JSON Output 只支持 `response_format: {type: "json_object"}`，提示词必须含 json 字样并给出格式样例；非 JSON 内容会被替换为空格。
+- 思考模式默认开启；`reasoning_effort` 可选 none/low/high/max（minimal→low，medium/xhigh→high）；`max_tokens` 1–393216，思考模式默认 64K。思考模式下 temperature 等采样参数不生效。
+
+### 4.3 Kimi 开放平台
+来源：[Chat Completions](https://platform.kimi.com/docs/api/chat)、[模型列表](https://platform.kimi.com/docs/models)、[模型参数参考](https://platform.kimi.com/docs/api/models-overview)、[JSON Mode](https://platform.kimi.com/docs/guide/use-json-mode-feature-of-kimi-api)
+
+- Base URL `https://api.moonshot.cn/v1`；可用模型 `kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed`、`kimi-k3`；`kimi-k2.6`、`kimi-k2.7-code(-highspeed)` 仅老用户可用，2026 年 12 月底下线；moonshot-v1 与 K2 早期模型均已下线。
+- `max_tokens` 已弃用，使用 `max_completion_tokens`（K3 系列默认 131072，最大 1048576）。
+- K3 系列始终思考，用顶层 `reasoning_effort`（low/high/max，默认 max），不支持 `thinking`；K2.6 / K2.7 Code 不支持 `reasoning_effort`。`temperature`、`top_p`、`n`、penalty 均为固定值，传其他值会报错。
+- `response_format` 支持 `json_object` 与 `json_schema`（Structured Output）。
+
+### 4.4 Amazon Bedrock（Mantle 与 Runtime）
+来源：[Inference endpoints](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html)、[OpenAI APIs（Responses / Chat Completions）](https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-mantle.html)、各模型卡（[GPT-6.2 Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) 等）、[Claude in Amazon Bedrock](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock)、[Claude on Bedrock（InvokeModel）](https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy)
+
+| 模型 | Mantle（`https://bedrock-mantle.{region}.api.aws`） | Runtime（`https://bedrock-runtime.{region}.amazonaws.com`） |
+|---|---|---|
+| GPT-6.2 Sol / 6.2 Astra / 6.1 Sol / 6.1 Terra / 6 Sol / 6 Astra / 6 Luna | `/openai/v1`（不是 `/v1`），模型 ID `openai.gpt-6.2-sol` 等，us-east-1（6 Astra 另含 us-west-2） | `/openai/v1`，必须用跨区域推理配置文件 `global.openai.…` / `us.openai.…`（6.1 Terra 文档要求 `us.`） |
+| Claude Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / Sonnet 5 | Messages API `/anthropic/v1/messages`，模型 ID `anthropic.claude-opus-5-5` 等 | InvokeModel `/model/{id}/invoke-with-response-stream`，`global.anthropic.claude-opus-5-5` 等 |
+
+- 支持的 API：GPT-6 系列在 Runtime 上支持 Responses / Chat Completions / Converse / Invoke，在 Mantle 上支持 Responses / Chat Completions；Claude 在 Mantle 上只支持 Messages。
+- GPT-6 系列：`reasoning_effort` none/low/medium/high/xhigh/max（默认 medium）；`max_completion_tokens`（最大 128K）；JSON Schema 用 `response_format.json_schema` 且 `strict: true`、所有字段 required、`additionalProperties: false`。GPT-6.1 Sol、GPT-6.2 Sol 的 JSON Schema 支持流式；GPT-6 Sol / Luna 以及 Runtime 上的 GPT-6 Astra、GPT-6.2 Astra、GPT-6.1 Terra 只写明支持非流式。
+- 鉴权：Bedrock API Key 以 `Authorization: Bearer` 发送（OpenAI SDK 必须用这种方式），或用 AWS 凭证做 SigV4 签名（Mantle 服务名 `bedrock-mantle`，Runtime 服务名 `bedrock`）。短期 API Key 只在生成它的区域有效。
+- Claude：两个端点都支持 `output_config.format`（结构化输出）与 effort；**不支持服务端 `fallbacks`**。官方 TypeScript SDK 为 `@anthropic-ai/bedrock-sdk` 的 `AnthropicBedrockMantle`（Mantle）与 `AnthropicBedrock`（Runtime，请求体带 `anthropic_version`）。
+
+### 4.5 格子 API
+来源：[格子 API 帮助文档](https://static.geziapi.com/docs/help.html)
+
+- 聚合平台，Key 为 `sk-` 开头，`Authorization: Bearer`。OpenAI 兼容接口 Base URL `https://api.geziapi.com/v1`（Chat Completions、Responses）；Claude Code 方式的 Anthropic 原生接口 Base URL 为 `https://api.geziapi.com`（不加 `/v1`，`ANTHROPIC_AUTH_TOKEN`）。
+- `GET /v1/models` 返回可用模型（与 OpenAI 格式一致，含 `supported_endpoint_types`）；模型名必须与模型广场一字不差，分组（倍率）在创建 Key 时选择，默认 auto 低价优先。
+- 文档示例中的模型名：`claude-opus-4-6`、`claude-sonnet-4-6`、`gpt-5.5`、`gpt-5.4`、`deepseek-v3.2-251201`。文档未说明各模型支持哪些结构化输出参数，平台对它们采用"先严格、被拒（400）再降级"的策略。

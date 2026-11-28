@@ -1,4 +1,5 @@
 // 共享数据模型：服务端与前端共用（纯 TS，无运行时依赖）
+import type { LlmChannelKey, LlmProtocol } from './llm';
 
 export type VideoModelKey = 'seedance-2.0-fast' | 'seedance-2.0-mini' | 'magi-2';
 export type ProviderKey = 'seedance' | 'magi' | 'mock';
@@ -312,14 +313,42 @@ export interface ValidationIssue {
 }
 
 // ---------- 设置 ----------
-export type LlmProvider = 'ark' | 'anthropic' | 'none';
+/** 某个 LLM 渠道当前选用的模型；protocol / endpoint 仅在自定义模型或修正 Endpoint 时填写 */
+export interface LlmModelChoice {
+  model: string;
+  protocol?: LlmProtocol;
+  endpoint?: string;
+}
+
+/** 凭证字段（只回传"是否已配置"，不回传明文） */
+export type LlmKeyField = 'arkApiKey' | 'anthropicApiKey' | 'deepseekApiKey' | 'moonshotApiKey' | 'geziApiKey' | 'bedrockApiKey' | 'awsAccessKeyId' | 'awsSecretAccessKey' | 'awsSessionToken';
+
+export interface PublicLlmChannelState {
+  configured: boolean;
+  /** 各协议生效的 Endpoint（已替换区域） */
+  endpoints: Partial<Record<LlmProtocol, string>>;
+  /** 用户填写的 Endpoint 覆盖值 */
+  endpointOverrides: Partial<Record<LlmProtocol, string>>;
+  choice: LlmModelChoice;
+}
+
+export interface PublicLlmSettings {
+  /** 用户设定：指定渠道 / 自动 / 不使用 */
+  mode: LlmChannelKey | 'auto' | 'none';
+  /** 实际生效的渠道 */
+  channel: LlmChannelKey | null;
+  model: string;
+  protocol: LlmProtocol | null;
+  label: string;
+  channels: Record<LlmChannelKey, PublicLlmChannelState>;
+  regions: { mantle: string; runtime: string };
+  keys: Record<LlmKeyField, boolean>;
+}
+
 export interface PublicSettings {
-  llmProvider: LlmProvider;
-  arkLlmModel: string;
-  anthropicModel: string;
+  llm: PublicLlmSettings;
   hasArkKey: boolean;
   hasSandKey: boolean;
-  hasAnthropicKey: boolean;
   arkBaseUrl: string;
   sandBaseUrl: string;
   publicBaseUrl: string;

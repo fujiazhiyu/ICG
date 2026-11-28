@@ -5,47 +5,52 @@ import { MODEL_LIST } from '../../../shared/models';
 import { api } from '../lib/api';
 import { useMeta } from '../lib/meta';
 import { Badge, Button, Field, Input, Section, Select, cx, useToast } from '../components/ui';
+import { LlmSettings, buildLlmPatch, initLlmForm, type LlmForm } from '../components/LlmSettings';
 
 export default function Settings() {
   const { refresh } = useMeta();
   const toast = useToast();
   const [s, setS] = useState<PublicSettings | null>(null);
   const [form, setForm] = useState<Record<string, unknown>>({});
+  const [llmForm, setLlmForm] = useState<LlmForm | null>(null);
   const [saving, setSaving] = useState(false);
   const [tests, setTests] = useState<Record<string, { ok: boolean; message: string; loading?: boolean }>>({});
 
+  const reset = (x: PublicSettings) => {
+    setS(x);
+    setForm({ arkBaseUrl: x.arkBaseUrl, sandBaseUrl: x.sandBaseUrl, publicBaseUrl: x.publicBaseUrl, modelIds: x.modelIds, mockVideo: 'keep', arkApiKey: '', sandApiKey: '' });
+    setLlmForm(initLlmForm(x));
+  };
   useEffect(() => {
-    api.settings().then((x) => {
-      setS(x);
-      setForm({ llmProvider: 'keep', arkLlmModel: x.arkLlmModel, anthropicModel: x.anthropicModel, arkBaseUrl: x.arkBaseUrl, sandBaseUrl: x.sandBaseUrl, publicBaseUrl: x.publicBaseUrl, modelIds: x.modelIds, mockVideo: 'keep' });
-    });
+    api.settings().then(reset);
   }, []);
-  if (!s) return null;
+  if (!s || !llmForm) return null;
   const f = (k: string) => (form[k] as string) ?? '';
   const set = (k: string, v: unknown) => setForm((x) => ({ ...x, [k]: v }));
 
-  const save = async () => {
+  const save = async (silent = false): Promise<PublicSettings | null> => {
     setSaving(true);
     try {
-      const patch: Record<string, unknown> = { ...form };
-      if (patch.llmProvider === 'keep') delete patch.llmProvider;
+      const patch: Record<string, unknown> = { ...form, ...buildLlmPatch(s, llmForm) };
       if (patch.mockVideo === 'keep') delete patch.mockVideo;
       else if (patch.mockVideo === 'auto') patch.mockVideo = null;
       else patch.mockVideo = patch.mockVideo === 'on';
-      for (const k of ['arkApiKey', 'sandApiKey', 'anthropicApiKey']) if (!patch[k]) delete patch[k];
+      for (const k of ['arkApiKey', 'sandApiKey']) if (!patch[k]) delete patch[k];
       const next = await api.saveSettings(patch);
-      setS(next);
-      setForm((x) => ({ ...x, arkApiKey: '', sandApiKey: '', anthropicApiKey: '' }));
+      reset(next);
       await refresh();
-      toast('设置已保存', 'success');
+      if (!silent) toast('设置已保存', 'success');
+      return next;
     } catch (e) {
       toast((e as Error).message, 'error');
+      if (silent) throw e;
+      return null;
     } finally {
       setSaving(false);
     }
   };
 
-  const test = async (t: 'llm' | 'ark' | 'sand') => {
+  const test = async (t: 'ark' | 'sand') => {
     setTests((x) => ({ ...x, [t]: { ok: false, message: '测试中…', loading: true } }));
     try {
       const r = await api.testSettings(t);
@@ -71,38 +76,12 @@ export default function Settings() {
             <h1 className="text-xl font-semibold">设置</h1>
             <p className="mt-1 text-xs text-ink-400">密钥仅保存在服务端 data/settings.json（优先级高于 .env），不会回传到浏览器。</p>
           </div>
-          <Button variant="primary" icon={<Save className="size-4" />} loading={saving} onClick={save}>
+          <Button variant="primary" icon={<Save className="size-4" />} loading={saving} onClick={() => void save()}>
             保存
           </Button>
         </div>
 
-        <Section title="创作 Agent · LLM" right={<Badge tone="accent">当前：{s.llmProvider === 'ark' ? `Doubao · ${s.arkLlmModel}` : s.llmProvider === 'anthropic' ? `Claude · ${s.anthropicModel}` : '未配置'}</Badge>}>
-          <div className="space-y-3">
-            <Field label="LLM 提供方" hint="自动：有火山方舟 Key 时用 Doubao（与 Seedance 共用一个 Key），否则用 Claude">
-              <Select value={f('llmProvider')} onChange={(e) => set('llmProvider', e.target.value)}>
-                <option value="keep">保持当前（{s.llmProvider}）</option>
-                <option value="auto">自动</option>
-                <option value="ark">火山方舟 Doubao</option>
-                <option value="anthropic">Anthropic Claude</option>
-              </Select>
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Doubao 模型 ID" hint="方舟控制台模型列表中的 Model ID 或 Endpoint ID">
-                <Input value={f('arkLlmModel')} onChange={(e) => set('arkLlmModel', e.target.value)} />
-              </Field>
-              <Field label="Claude 模型 ID">
-                <Input value={f('anthropicModel')} onChange={(e) => set('anthropicModel', e.target.value)} />
-              </Field>
-            </div>
-            <Field label="Anthropic API Key" right={<KeyState has={s.hasAnthropicKey} />}>
-              <Input type="password" value={f('anthropicApiKey')} onChange={(e) => set('anthropicApiKey', e.target.value)} placeholder={s.hasAnthropicKey ? '••••••（留空则不修改）' : 'sk-ant-…'} />
-            </Field>
-            <Button size="sm" variant="outline" icon={<PlugZap className="size-3.5" />} onClick={() => void test('llm')}>
-              测试 LLM
-            </Button>
-            <TestRow t="llm" />
-          </div>
-        </Section>
+        <LlmSettings s={s} form={llmForm} setForm={(fn) => setLlmForm((x) => (x ? fn(x) : x))} saveFirst={() => save(true)} />
 
         <Section title="火山方舟 · Seedance 2.0" right={<KeyState has={s.hasArkKey} />}>
           <div className="space-y-3">

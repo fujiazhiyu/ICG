@@ -1,0 +1,126 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-ink-950: #07080c;
+  --color-ink-900: #0b0d13;
+  --color-ink-850: #0f1219;
+  --color-ink-800: #141823;
+  --color-ink-750: #191e2b;
+  --color-ink-700: #212738;
+  --color-ink-600: #2c3347;
+  --color-ink-500: #3b4460;
+  --color-ink-400: #5d6788;
+  --color-ink-300: #8b93b0;
+  --color-ink-200: #b9bfd6;
+  --color-ink-100: #e3e6f2;
+  --color-accent-300: #b8a6ff;
+  --color-accent-400: #9a82ff;
+  --color-accent-500: #7c5cff;
+  --color-accent-600: #6744f0;
+  --color-accent-700: #5432d6;
+  --color-amber-glow: #ffb347;
+  --font-sans: 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-ink-900);
+  color: var(--color-ink-100);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-ink-600) transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent-500) 45%, transparent);
+}
+
+.prompt-box {
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  line-height: 1.75;
+}
+
+.tok-ref {
+  color: var(--color-accent-300);
+  font-weight: 600;
+}
+.tok-line {
+  color: #7dd3fc;
+}
+.tok-sfx {
+  color: #fbbf24;
+}
+.tok-music {
+  color: #a3e635;
+}
+.tok-shot {
+  color: #f472b6;
+  font-weight: 600;
+}
+.tok-sub {
+  color: #fb923c;
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__edge-path {
+  stroke-width: 1.6;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+.shimmer {
+  background: linear-gradient(90deg, transparent, rgba(124, 92, 255, 0.18), transparent);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes kenburns {
+  0% {
+    transform: scale(1) translate(0, 0);
+  }
+  100% {
+    transform: scale(1.08) translate(-1%, -1%);
+  }
+}
+.kenburns {
+  animation: kenburns 8s ease-out forwards;
+}
+
+@keyframes fadein {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fadein {
+  animation: fadein 0.35s ease-out both;
+}

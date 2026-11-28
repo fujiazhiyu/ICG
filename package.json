@@ -1,0 +1,21 @@
+{
+  "name": "interactive-film-studio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "互动影游创作平台：创作 Harness + Seedance 2.0 / MAGI-2 视频生成 + 剧情树编辑 + 试玩",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "test": "npm run test -w server",
+    "fetch-docs": "node scripts/fetch-docs.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}

@@ -8,9 +8,9 @@ import type { GenInput } from '../../../shared/inputs';
 import { clampDuration, getModel, normalizeResolution } from '../../../shared/models';
 import { uid } from '../../../shared/graph';
 import { GEN_DIR, getFfmpeg, settings } from '../config';
-import { activeGenerations, getGeneration, saveGeneration } from '../db';
+import { activeGenerations, getGeneration, saveGeneration, updateProject } from '../db';
 import { downloadTo } from './media';
-import { magi, mock, seedance, type Provider } from './providers';
+import { magi, mock, seedance, wan, type Provider } from './providers';
 
 const run = promisify(execFile);
 
@@ -25,7 +25,7 @@ export interface CreateGenerationInput {
 }
 
 function providerFor(g: Pick<Generation, 'provider'>): Provider {
-  return g.provider === 'mock' ? mock : g.provider === 'magi' ? magi : seedance;
+  return g.provider === 'mock' ? mock : g.provider === 'magi' ? magi : g.provider === 'wan' ? wan : seedance;
 }
 
 export function validateInputs(input: CreateGenerationInput): string[] {
@@ -37,7 +37,9 @@ export function validateInputs(input: CreateGenerationInput): string[] {
   if (!input.prompt.trim() && input.inputs.length === 0) errs.push('提示词与素材不能同时为空');
   if (imgs.length > spec.maxImages) errs.push(`图片超过上限 ${spec.maxImages}`);
   if (vids.length > spec.maxVideos) errs.push(`视频超过上限 ${spec.maxVideos}`);
-  if (auds.length > spec.maxAudios) errs.push(`音频超过上限 ${spec.maxAudios}`);
+  if (auds.length > spec.maxAudios) errs.push(spec.maxAudios ? `音频超过上限 ${spec.maxAudios}` : `${spec.label} 不支持参考音频`);
+  const refCount = imgs.filter((i) => i.role === 'reference_image').length + vids.length;
+  if (spec.maxRefsTotal && input.taskType === 'reference' && refCount > spec.maxRefsTotal) errs.push(`参考图与参考视频合计 ${refCount} 个，超过 ${spec.label} 上限 ${spec.maxRefsTotal}`);
   if (auds.length && !imgs.length && !vids.length && !spec.audioOnly) errs.push(`${spec.label} 不支持仅输入音频`);
   const frames = imgs.filter((i) => i.role === 'first_frame' || i.role === 'last_frame');
   if (frames.length && (vids.length || auds.length || imgs.some((i) => i.role === 'reference_image')))
@@ -169,7 +171,24 @@ export async function pollOnce(id: string, force = false): Promise<Generation | 
     inflight.delete(id);
   }
   g.updatedAt = Date.now();
-  return saveGeneration(g);
+  const saved = saveGeneration(g);
+  if (saved.status === 'succeeded') attachTake(saved);
+  return saved;
+}
+
+/** 生成成功后挂到片段上：片段还没有可用视频时自动选用 */
+export function attachTake(g: Generation) {
+  if (!g.projectId || !g.nodeId || !g.segmentId) return;
+  updateProject(g.projectId, (d) => {
+    const seg = d.nodes.find((n) => n.id === g.nodeId)?.segments.find((s) => s.id === g.segmentId);
+    if (!seg) return false;
+    const cur = seg.selectedTakeId ? getGeneration(seg.selectedTakeId) : null;
+    const needSelect = !cur || cur.status !== 'succeeded';
+    if (seg.takeIds.includes(g.id) && !needSelect && !seg.attention) return false;
+    if (!seg.takeIds.includes(g.id)) seg.takeIds.push(g.id);
+    if (needSelect) seg.selectedTakeId = g.id;
+    seg.attention = null;
+  });
 }
 
 export function startPoller() {

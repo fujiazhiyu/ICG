@@ -42,6 +42,7 @@ export const ANGLES = ['平视', '高机位俯拍', '低机位仰拍', '过肩�
 
 export const PURPOSE_LABEL: Record<string, string> = {
   face: '人脸特写',
+  outfit: '服装（人台）',
   full: '全身/妆造',
   character: '角色',
   scene: '场景',
@@ -56,9 +57,15 @@ export const PURPOSE_LABEL: Record<string, string> = {
   last_frame: '尾帧',
   edit_target: '待编辑视频',
   extend_target: '待延长视频',
-  storyboard: '分镜图',
+  storyboard: '分镜站位图',
   other: '其他',
 };
+
+/** 站位分镜板的用途声明（视频模型只从中取构图与站位，不取人物外观） */
+export function boardNote(token: string, shotCount: number): string {
+  const seq = shotCount > 1 ? `各格按顺序对应镜头1–${Math.min(shotCount, 4)}` : '对应本段开场构图';
+  return `@${token} 为本段分镜站位图，只作分镜指导，不要把整张宫格当作单个画面生成；${seq}；图中浅灰色白模人偶只表示人物的站位、朝向与动作，人物外观一律以各自的面部与服装参考为准，画面中不出现白模人偶`;
+}
 
 const KIND_TOKEN: Record<string, string> = { image: '图片', video: '视频', audio: '音频' };
 
@@ -85,7 +92,8 @@ export function effectiveMaterials(materials: Material[], continuity: Continuity
     // 首帧模式与全模态参考互斥：只能保留尾帧约束
     return [prev, ...materials.filter((m) => m.purpose === 'last_frame')];
   }
-  return [prev, ...materials];
+  // 参考承接：上一片段尾帧作为首帧参考，替代片段自身的首帧/关键帧
+  return [prev, ...materials.filter((m) => m.purpose !== 'first_frame')];
 }
 
 export function deriveTaskType(materials: Material[], continuity: Continuity = 'none', hasPrev = false): TaskType {
@@ -95,6 +103,8 @@ export function deriveTaskType(materials: Material[], continuity: Continuity = '
   if (continuity === 'first_frame' && hasPrev) {
     return eff.some((m) => m.purpose === 'last_frame') ? 'first_last_frame' : 'first_frame';
   }
+  // 参考承接始终走全模态参考（即使只有尾帧一张图），不悄悄退化成严格首帧
+  if (continuity === 'reference' && hasPrev) return 'reference';
   const frameOnly = eff.length > 0 && eff.every((m) => m.kind === 'image' && (m.purpose === 'first_frame' || m.purpose === 'last_frame'));
   if (frameOnly) return eff.some((m) => m.purpose === 'last_frame') ? 'first_last_frame' : 'first_frame';
   if (eff.length > 0) return 'reference';
@@ -115,8 +125,9 @@ export function shotToText(shot: Shot): string {
   const parts: string[] = [];
   const lens = [shot.shotSize, shot.angle].filter(Boolean).join('、');
   if (shot.camera || lens) parts.push([lens, shot.camera].filter(Boolean).join('，'));
+  if (shot.blocking?.trim()) parts.push(shot.blocking.trim());
   if (shot.action) parts.push(shot.action);
-  if (shot.location) {
+  if (shot.location && !shot.blocking?.trim()) {
     const loc = shot.location.trim();
     parts.push(/^(在|于|从|向|朝|往|位于|来到|进入|走|穿|沿|绕|到|背景|画面)/.test(loc) ? loc : `位于${loc}`);
   }
@@ -164,6 +175,9 @@ function frameNotes(script: VideoScript, ctx: RenderContext, text: string): stri
     }
     if (m.purpose === 'last_frame' && !new RegExp(`尾帧[^。]{0,8}${m.token}|${m.token}[^。]{0,8}尾帧`).test(text)) {
       notes.push(`尾帧定格为@${m.token}`);
+    }
+    if (m.purpose === 'storyboard' && !new RegExp(`@${m.token}(?!\\d)`).test(text)) {
+      notes.push(boardNote(m.token, script.shots.length || 1));
     }
   }
   return notes;
@@ -399,13 +413,19 @@ export function buildRuleScript(input: RuleScriptInput): VideoScript {
   // 主体与素材绑定
   const byPurpose = (p: string) => input.materials.filter((m) => m.purpose === p);
   const faces = byPurpose('face');
+  const outfits = byPurpose('outfit');
   const fulls = byPurpose('full');
   const used = new Set<string>();
   for (const c of input.characters) {
     const f = faces.find((m) => m.label.includes(c.name));
+    const o = outfits.find((m) => m.label.includes(c.name));
     const b = fulls.find((m) => m.label.includes(c.name));
     const g = input.materials.find((m) => m.purpose === 'character' && m.label.includes(c.name));
-    if (f && b) {
+    if (f && o) {
+      s.subjectDefs.push(`${c.name}的面部特征参考@${f.token}（大头照），服装参考@${o.token}（人台服装图，只取服装款式与颜色）`);
+      used.add(f.id).add(o.id);
+      principles.add('人脸参考最佳实践').add('分层参考');
+    } else if (f && b) {
       s.subjectDefs.push(`${c.name}的面部特征参考@${f.token}（大头照），妆造参考@${b.token}（全身照）`);
       used.add(f.id).add(b.id);
       principles.add('人脸参考最佳实践');
@@ -453,7 +473,11 @@ export function buildRuleScript(input: RuleScriptInput): VideoScript {
         s.materialNotes.push(`尾帧定格为@${m.token}`);
         break;
       case 'storyboard':
-        s.materialNotes.push(`参考@${m.token}中的分镜构图，按顺序呈现`);
+        s.materialNotes.push(boardNote(m.token, input.shots?.length || 1));
+        principles.add('构图与外观分开参考');
+        break;
+      case 'outfit':
+        s.materialNotes.push(`服装参考@${m.token}${label}`);
         break;
       case 'edit_target':
       case 'extend_target':

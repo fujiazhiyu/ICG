@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import type { Asset, AssetImageRole, AssetKind, AspectRatio, ValidationIssue, Variable, VideoModelKey } from '../../../shared/types';
 import { MODEL_LIST, getModel, normalizeResolution } from '../../../shared/models';
 import { uid } from '../../../shared/graph';
+import { ROLE_HINT, ROLE_LABEL, assetImageRoles } from '../../../shared/imagePrompts';
 import { api } from '../lib/api';
 import { useMeta } from '../lib/meta';
 import { useWorkspace } from '../lib/workspace';
@@ -108,6 +109,12 @@ export function PlanPanel() {
             <Input type="number" value={s.defaultDuration} onChange={(e) => setS({ defaultDuration: Number(e.target.value) })} />
           </Field>
         </div>
+        <Field label="视频参考方式" hint={(s.refStrategy ?? 'layered') === 'layered' ? '每张参考图只管一件事：正脸管长相、服装图管穿着、空镜管环境、站位板管构图与走位，视频模型独立参考、不会融合。切换后需在 Agent 面板重做「关键帧」' : '先画出完整的首帧画面，再以它为首帧参考生成（构图最准，但人物外观依赖首帧，参考图易融合）。切换后需重做「关键帧」'}>
+          <Select value={s.refStrategy ?? 'layered'} onChange={(e) => setS({ refStrategy: e.target.value as 'layered' | 'keyframe' })}>
+            <option value="layered">分层参考 + 站位分镜板（推荐）</option>
+            <option value="keyframe">渲染首帧</option>
+          </Select>
+        </Field>
         <div className="mt-2 flex flex-wrap gap-4">
           <Toggle checked={s.generateAudio} onChange={(v) => setS({ generateAudio: v })} label="音视频联合生成" />
           <Toggle checked={s.watermark} onChange={(v) => setS({ watermark: v })} label="AI 水印" />
@@ -122,14 +129,29 @@ export function PlanPanel() {
 
 // ================= 元素库 =================
 const KIND_LABEL: Record<AssetKind, string> = { character: '角色', scene: '场景', prop: '道具' };
-const ROLE_LABEL: Record<AssetImageRole, string> = { face: '大头照', full: '全身照', scene: '场景图', ref: '参考图' };
 
 export function AssetPanel() {
-  const { project, mutate } = useWorkspace();
+  const { project, mutate, actions, busy, pipelineRunning } = useWorkspace();
+  const { meta } = useMeta();
+  const toast = useToast();
   const [kind, setKind] = useState<AssetKind>('character');
   const list = project.assets.filter((a) => a.kind === kind);
+  const imageMode = meta?.settings.image?.mode ?? 'off';
   return (
     <div className="space-y-3">
+      <div className="rounded-xl border border-accent-500/25 bg-accent-500/5 p-2.5">
+        <div className="text-[11px] leading-relaxed text-ink-300">
+          元素素材在<b className="text-ink-100">剧本与分镜确定后</b>设计：美术 Agent 按剧情需要给出角色外观与音色、场景与关键道具，再用 {imageMode === 'real' ? `Seedream（${meta?.settings.image.modelId}）` : imageMode === 'mock' ? '模拟模式（占位图）' : '生图模型（需配置火山方舟 Key）'} 生成参考图。
+        </div>
+        <div className="mt-2 flex gap-1.5">
+          <Button size="xs" variant="outline" icon={<Sparkles className="size-3" />} loading={!!busy.design} disabled={!meta?.llm.available || !project.nodes.length} onClick={() => void actions.designAssets().catch((e) => toast(e.message, 'error'))}>
+            按剧本设计元素
+          </Button>
+          <Button size="xs" variant="outline" icon={<ImagePlus className="size-3" />} disabled={imageMode === 'off' || pipelineRunning || !project.assets.length} onClick={() => void actions.startPipeline({ from: 'assets', single: true }).catch((e) => toast(e.message, 'error'))}>
+            生成缺失参考图
+          </Button>
+        </div>
+      </div>
       <Tabs<AssetKind>
         value={kind}
         onChange={setKind}
@@ -137,7 +159,12 @@ export function AssetPanel() {
       />
       {kind === 'character' && (
         <div className="rounded-lg bg-ink-850 p-2 text-[11px] leading-relaxed text-ink-400">
-          人物参考请准备 <b className="text-ink-200">大头照</b>（仅头部、无表情）+ <b className="text-ink-200">全身照</b>，不要用三视图（易出现双胞胎）。Seedance 不支持直接上传真人人脸，可用模型生成的形象、方舟预置虚拟人像或已授权素材；也可以把生成视频的尾帧存入元素库。
+          <b className="text-ink-200">分层参考</b>：每张图只承载一种属性——<b className="text-ink-200">正脸</b>只有头部，<b className="text-ink-200">服装</b>穿在无头人台上（不出现人脸），<b className="text-ink-200">侧脸</b>只用于画格。视频模型收到「正脸 + 服装 + 空镜 + 站位板」，各自独立参考，不会融合成一张图；不要用三视图（易出现双胞胎）。Seedance 不支持上传真人人脸，可用 AI 生成的原创形象、方舟预置虚拟人像或已授权素材。
+        </div>
+      )}
+      {kind === 'scene' && (
+        <div className="rounded-lg bg-ink-850 p-2 text-[11px] leading-relaxed text-ink-400">
+          场景是<b className="text-ink-200">没有人的空镜</b>：主视角 + 反打（分镜里有反打镜头时）+ 俯视<b className="text-ink-200">平面图</b>（只用于画站位板）。「空间布局」写清入口、陈设方位与光源，导演 Agent 按它安排站位。
         </div>
       )}
       {list.map((a) => (
@@ -157,10 +184,13 @@ export function AssetPanel() {
 }
 
 function AssetCard({ asset }: { asset: Asset }) {
-  const { mutate, project } = useWorkspace();
+  const { mutate, project, actions, busy } = useWorkspace();
+  const { meta } = useMeta();
+  const imageOn = (meta?.settings.image?.mode ?? 'off') !== 'off';
+  const [instr, setInstr] = useState('');
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [role, setRole] = useState<AssetImageRole>(asset.kind === 'scene' ? 'scene' : 'face');
+  const [role, setRole] = useState<AssetImageRole>(asset.kind === 'scene' ? 'scene' : asset.kind === 'prop' ? 'ref' : 'face');
   const [uploading, setUploading] = useState(false);
   const upd = (fn: (a: Asset) => void) =>
     mutate((d) => {
@@ -192,12 +222,46 @@ function AssetCard({ asset }: { asset: Asset }) {
       <div className="mt-2 space-y-1.5">
         <Input value={asset.features} onChange={(e) => upd((a) => (a.features = e.target.value))} placeholder="2–3 个稳定静态特征：服饰、发型、标志配饰" className="h-7 text-xs" />
         <Textarea value={asset.description} onChange={(e) => upd((a) => (a.description = e.target.value))} minRows={1} placeholder="描述" className="text-xs" />
+        {asset.kind === 'character' && (
+          <>
+            <div className="-mb-1 text-[10px] text-ink-500">面部与发型 → 正脸 / 侧脸</div>
+            <Textarea value={asset.appearance ?? ''} onChange={(e) => upd((a) => (a.appearance = e.target.value))} minRows={1} placeholder="面部与发型（正脸/侧脸用）：年龄感、脸型与五官辨识点、发型发色、妆容；不写服装" className="text-xs" />
+            <div className="-mb-1 text-[10px] text-ink-500">服装 → 人台服装图</div>
+            <Textarea value={asset.outfit ?? ''} onChange={(e) => upd((a) => (a.outfit = e.target.value))} minRows={1} placeholder="服装（人台服装图用）：款式、颜色、材质、配饰、鞋；不写面部" className="text-xs" />
+            <div className="-mb-1 text-[10px] text-ink-500">身高体型</div>
+            <Input value={asset.build ?? ''} onChange={(e) => upd((a) => (a.build = e.target.value))} placeholder="身高体型：如「偏瘦高挑，约 175cm」" className="h-7 text-xs" />
+          </>
+        )}
+        {asset.kind === 'scene' && <div className="-mb-1 text-[10px] text-ink-500">空间布局 → 平面图 / 站位板</div>}
+        {asset.kind === 'scene' && (
+          <Textarea value={asset.layout ?? ''} onChange={(e) => upd((a) => (a.layout = e.target.value))} minRows={1} placeholder="空间布局：入口位置、主要陈设与相对方位、光源方向" className="text-xs" />
+        )}
         {asset.kind === 'character' && <Input value={asset.voice} onChange={(e) => upd((a) => (a.voice = e.target.value))} placeholder="音色：如「低沉温润带颗粒感的中年男声」" className="h-7 text-xs" />}
       </div>
+      {imageOn && (
+        <div className="mt-2 flex flex-wrap items-center gap-1">
+          <Input value={instr} onChange={(e) => setInstr(e.target.value)} placeholder="生图修改要求（可留空）" className="h-6 min-w-0 flex-1 text-[11px]" />
+          {assetImageRoles(asset, project).map((r) => (
+            <Button
+              key={r}
+              size="xs"
+              variant="outline"
+              icon={<Sparkles className="size-3" />}
+              loading={!!busy[`img:${asset.id}:${r}`]}
+              onClick={() => void actions.genAssetImage(asset.id, r, instr).catch((e) => toast(e.message, 'error'))}
+              title={`AI 生成${ROLE_LABEL[r]}：${ROLE_HINT[r]}（替换之前生成的同类图片，上传的图片保留）`}
+            >
+              {asset.images.some((i) => i.role === r) ? '重画' : '生成'}
+              {ROLE_LABEL[r]}
+            </Button>
+          ))}
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap gap-1.5">
         {asset.images.map((img) => (
           <div key={img.id} className="group relative size-16 overflow-hidden rounded-md border border-ink-600">
-            <img src={img.url} className="size-full object-cover" />
+            <img src={img.url} className={cx('size-full', img.role === 'outfit' || img.role === 'plan' ? 'object-contain bg-ink-900' : 'object-cover')} title={`${ROLE_LABEL[img.role]}：${ROLE_HINT[img.role]}${img.prompt ? `\n\n${img.prompt}` : ''}`} />
+            {img.source === 'generated' && <span className="absolute top-0.5 left-0.5 rounded bg-black/70 px-1 text-[9px] text-accent-200">AI</span>}
             <select
               value={img.role}
               onChange={(e) => upd((a) => { const im = a.images.find((x) => x.id === img.id); if (im) im.role = e.target.value as AssetImageRole; })}

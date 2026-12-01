@@ -14,16 +14,17 @@ export const PlanSchema = z.object({
       z.object({
         name: z.string(),
         role: z.string().describe('主角/对手/配角…'),
-        features: z.string().describe('2–3 个稳定静态视觉特征，逗号分隔，如"齐肩黑短发，米白色风衣，银色细框眼镜"'),
-        description: z.string().describe('性格与背景，60 字以内'),
-        voice: z.string().describe('音色描述，如"清亮带一点沙哑的青年女声，语速偏快"'),
+        description: z.string().describe('身份、性格与动机，60 字以内（外观在剧本确定后由元素设计阶段给出）'),
       }),
     )
-    .describe('2–5 个角色'),
-  scenes: z
-    .array(z.object({ name: z.string(), features: z.string().describe('空间结构与标志性陈设，2–3 个特征'), description: z.string().describe('光线、时间与氛围') }))
-    .describe('2–6 个主要场景'),
-  props: z.array(z.object({ name: z.string(), features: z.string(), description: z.string() })).describe('0–3 个关键道具'),
+    .describe('2–5 个主要人物'),
+});
+export type PlanOutput = z.infer<typeof PlanSchema>;
+
+const CondSchema = z.object({ variable: z.string().describe('变量名'), op: z.enum(['>=', '<=', '>', '<', '==', '!=']), value: z.number() });
+const EffectSchema = z.object({ variable: z.string(), op: z.enum(['add', 'set']), value: z.number() });
+
+export const GraphSchema = z.object({
   variables: z
     .array(
       z.object({
@@ -35,22 +36,27 @@ export const PlanSchema = z.object({
         description: z.string().describe('用途说明'),
       }),
     )
-    .describe('0–3 个数值/标记变量'),
-});
-export type PlanOutput = z.infer<typeof PlanSchema>;
-
-const CondSchema = z.object({ variable: z.string().describe('变量名'), op: z.enum(['>=', '<=', '>', '<', '==', '!=']), value: z.number() });
-const EffectSchema = z.object({ variable: z.string(), op: z.enum(['add', 'set']), value: z.number() });
-
-export const GraphSchema = z.object({
+    .describe('驱动分支的数值/标记变量，0–3 个'),
+  scenes: z
+    .array(
+      z.object({
+        name: z.string(),
+        description: z.string().describe('时间与氛围，40 字以内'),
+        layout: z.string().describe('空间布局：入口位置、主要陈设与相对方位、光源方向，60 字以内'),
+      }),
+    )
+    .describe('剧情用到的主要场景，2–6 个'),
+  extraCharacters: z
+    .array(z.object({ name: z.string(), role: z.string(), description: z.string() }))
+    .describe('剧情需要、但人物表里没有的新人物；没有则为空数组'),
   nodes: z.array(
     z.object({
       key: z.string().describe('唯一键，如 n1、n2'),
       title: z.string().describe('节点标题，10 字以内'),
       kind: z.enum(['start', 'story', 'ending']),
       synopsis: z.string().describe('视觉化的事件梗概，60–150 字'),
-      scene: z.string().describe('主要场景名（来自元素库），没有则为空字符串'),
-      characters: z.array(z.string()).describe('出场角色名（来自元素库）'),
+      scene: z.string().describe('主要场景名（来自 scenes），没有则为空字符串'),
+      characters: z.array(z.string()).describe('出场人物名'),
       endingType: z.enum(['good', 'normal', 'bad', 'hidden', 'none']),
       choices: z.array(
         z.object({
@@ -72,7 +78,9 @@ const ShotSchema = z.object({
   shotSize: z.string().describe('远景/全景/中景/近景/特写'),
   angle: z.string().describe('视角，如平视/过肩/低机位仰拍/航拍，可为空字符串'),
   action: z.string().describe('主体动作与表情：肢体细化+程度量化，情绪外化'),
-  location: z.string().describe('位置或空间变化，可为空字符串'),
+  location: z.string().describe('场景内的位置或空间变化，可为空字符串'),
+  blocking: z.string().describe('站位与调度：每个出镜人物的画面位置（左/中/右 × 前/中/后景）、朝向、移动路线、与道具的接触；用人物名，不写外貌'),
+  reverse: z.boolean().describe('是否为反打视角（机位朝向场景主视角的反方向，例如从店内看向门口）'),
   dialogue: z.array(z.object({ speaker: z.string(), text: z.string(), tone: z.string() })),
   sfx: z.string().describe('音效，可为空字符串'),
   music: z.string().describe('背景音乐，可为空字符串'),
@@ -84,7 +92,9 @@ export const StoryboardSchema = z.object({
       title: z.string(),
       beat: z.string().describe('本片段发生了什么（朴素描述，40–120 字）'),
       durationSec: z.number().describe('建议时长（秒）'),
-      characters: z.array(z.string()),
+      characters: z.array(z.string()).describe('本片段出场人物名'),
+      continuesPrevious: z.boolean().describe('是否与同节点上一片段是同一个连续镜头（中间没有切镜/转场）；第一个片段填 false'),
+      startState: z.string().describe('开场状态（连戏表）：每个出场人物的位置、朝向、姿态、手持道具、服装/妆容状态，承接上一片段结束时的状态，80 字以内'),
       shots: z.array(ShotSchema).describe('2–4 个镜头'),
     }),
   ),
@@ -125,3 +135,63 @@ export const ReviseNodeSchema = z.object({
   choices: z.array(z.object({ label: z.string(), target: z.string().describe('目标节点 key，必须是已有节点') })),
 });
 export type ReviseNodeOutput = z.infer<typeof ReviseNodeSchema>;
+
+// ============ 元素设计（剧本确定后，按剧本约束设计外观与音色） ============
+export const AssetDesignSchema = z.object({
+  characters: z.array(
+    z.object({
+      name: z.string(),
+      features: z.string().describe('2–3 个清晰、稳定的静态视觉特征（服饰/发型/标志配饰），逗号分隔，供视频提示词做主体定义'),
+      appearance: z
+        .string()
+        .describe('面部与发型设定 50–100 字（不写服装）：年龄感、脸型与五官的原创辨识点（如眉尾浅疤、左眼下小痣）、发型发色、妆容；原创面孔，不像任何真实明星或已有角色'),
+      outfit: z.string().describe('服装设定 40–100 字（不写面部）：上装/下装/外套的款式、颜色与材质，配饰与鞋；整部作品中保持不变的那一套'),
+      build: z.string().describe('身高体型，如"偏瘦高挑，约 175cm"'),
+      voice: z.string().describe('音色描述，如"清亮带一点沙哑的青年女声，语速偏快"'),
+    }),
+  ),
+  scenes: z.array(
+    z.object({
+      name: z.string(),
+      features: z.string().describe('空间结构与标志性陈设，2–3 个特征'),
+      description: z.string().describe('光线、时间与氛围，60 字以内'),
+      layout: z.string().describe('空间布局：入口位置、主要陈设与相对方位、光源方向，60 字以内（与分镜中的站位一致）'),
+    }),
+  ),
+  props: z
+    .array(z.object({ name: z.string(), features: z.string().describe('材质、颜色、形状等稳定特征'), description: z.string() }))
+    .describe('0–4 个在多个镜头中出现、需要保持外观一致的关键道具'),
+});
+export type AssetDesignOutput = z.infer<typeof AssetDesignSchema>;
+
+// ============ 关键帧画格（漫画式剧情预览） ============
+export const KeyframePlanSchema = z.object({
+  panels: z.array(
+    z.object({
+      kind: z.enum(['segment', 'choice', 'ending', 'beat']).describe('站位板模式下不要输出 segment（站位板由分镜自动生成）'),
+      segment: z.number().describe('所在片段序号（从 1 开始）；kind=segment 时表示该画格是这个片段的首帧'),
+      caption: z.string().describe('画格文字：旁白或一句台词，30 字以内'),
+      prompt: z
+        .string()
+        .describe('画面描述 80–180 字：人物（用名字）+ 动作姿态与表情 + 人物位置关系 + 环境与道具 + 景别/机位 + 光影；不写画风，不写参考图编号'),
+      characters: z.array(z.string()).describe('画面中出现的人物名'),
+      scene: z.string().describe('场景名，没有则为空字符串'),
+      props: z.array(z.string()).describe('画面中出现的关键道具名'),
+    }),
+  ),
+});
+export type KeyframePlanOutput = z.infer<typeof KeyframePlanSchema>;
+
+// ============ 视频失败诊断 ============
+export const DiagnoseSchema = z.object({
+  summary: z.string().describe('面向创作者的中文诊断：最可能的失败原因（结合错误码、提示词、素材与上下文），60–150 字'),
+  actions: z
+    .array(
+      z.object({
+        type: z.enum(['retry', 'rewrite_script', 'regenerate_keyframe', 'drop_continuity', 'drop_media_refs', 'shorten', 'manual']),
+        instruction: z.string().describe('具体修改要求（给脚本改写 Agent / 生图 Agent 的指令；manual 时写给创作者的处理建议；其他可为空字符串）'),
+      }),
+    )
+    .describe('1–3 个修复动作，按执行顺序排列'),
+});
+export type DiagnoseOutput = z.infer<typeof DiagnoseSchema>;

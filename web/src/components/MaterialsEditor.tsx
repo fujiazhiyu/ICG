@@ -2,13 +2,14 @@ import { ArrowDown, ArrowUp, AudioLines, Film, ImageIcon, Library, Link2, Upload
 import { useRef, useState } from 'react';
 import type { Generation, Material, MaterialKind, MaterialPurpose, Project, TokenizedMaterial } from '../../../shared/types';
 import { PURPOSE_LABEL, tokenizeMaterials } from '../../../shared/compiler';
+import { ROLE_LABEL } from '../../../shared/imagePrompts';
 import type { VideoModelSpec } from '../../../shared/models';
 import { uid } from '../../../shared/graph';
 import { api } from '../lib/api';
 import { Badge, Button, IconBtn, Input, Modal, Select, cx, useToast } from './ui';
 
 const PURPOSES: Record<MaterialKind, MaterialPurpose[]> = {
-  image: ['face', 'full', 'character', 'scene', 'prop', 'style', 'storyboard', 'first_frame', 'last_frame', 'other'],
+  image: ['face', 'outfit', 'full', 'character', 'scene', 'prop', 'style', 'storyboard', 'first_frame', 'last_frame', 'other'],
   video: ['camera', 'motion', 'effect', 'style', 'edit_target', 'extend_target', 'other'],
   audio: ['voice', 'music', 'other'],
 };
@@ -196,15 +197,16 @@ export function MaterialsEditor({
                       <button
                         key={img.id}
                         onClick={() => {
-                          const purpose: MaterialPurpose = img.role === 'face' ? 'face' : img.role === 'full' ? 'full' : img.role === 'scene' ? 'scene' : a.kind === 'prop' ? 'prop' : a.kind === 'scene' ? 'scene' : 'character';
-                          const suffix = img.role === 'face' ? '大头照' : img.role === 'full' ? '全身照' : '';
+                          const purpose: MaterialPurpose =
+                            img.role === 'face' || img.role === 'profile' ? 'face' : img.role === 'outfit' ? 'outfit' : img.role === 'full' ? 'full' : a.kind === 'prop' ? 'prop' : a.kind === 'scene' ? 'scene' : 'character';
+                          const suffix = ROLE_LABEL[img.role] ?? '';
                           onChange([...materials, { id: uid('mat'), kind: 'image', source: { type: 'asset', assetId: a.id, imageId: img.id }, purpose, label: `${a.name}${suffix ? `（${suffix}）` : ''}：${a.features}` }]);
                           setPicker(null);
                         }}
                         className="group relative size-24 overflow-hidden rounded-lg border border-ink-600 hover:border-accent-400"
                       >
                         <img src={img.url} className="size-full object-cover" />
-                        <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-[10px]">{{ face: '大头照', full: '全身照', scene: '场景', ref: '参考' }[img.role]}</span>
+                        <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-[10px]">{ROLE_LABEL[img.role]}</span>
                       </button>
                     ))}
                   </div>

@@ -1,8 +1,9 @@
-// 视频模型适配器：Seedance 2.0（火山方舟官方任务接口）、MAGI-2（Sand AI 官方接口）、Mock
+// 视频模型适配器：Seedance 2.0（火山方舟官方任务接口）、MAGI-2（Sand AI 官方接口）、万相 3.0 / 2.7（阿里云百炼官方接口）、Mock
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GenerationStatus, TaskType, VideoParams } from '../../../shared/types';
 import type { GenInput } from '../../../shared/inputs';
+import { adaptPromptForModel } from '../../../shared/models';
 import { settings } from '../config';
 import { getSandAsset, putSandAsset } from '../db';
 import { mimeOf, publicUrlFor, resolveRef, sha256File, toDataUrl } from './media';
@@ -62,7 +63,7 @@ function seedanceMediaUrl(input: GenInput): string {
 }
 
 export const seedance: Provider = {
-  pollIntervalMs: 8000,
+  pollIntervalMs: Number(process.env.SEEDANCE_POLL_MS) || 8000,
   async create({ modelId, prompt, params, inputs }) {
     const s = settings();
     if (!s.arkApiKey) throw new Error('未配置火山方舟 API Key（ARK_API_KEY）');
@@ -212,6 +213,149 @@ export const magi: Provider = {
       videoUrl: j.output?.videoUrl ?? null,
       expiresAt: j.output?.urlExpiresAt ? Date.parse(j.output.urlExpiresAt) : Date.now() + 55 * 60_000,
       error: j.error ? `${j.error.code} ${j.error.message}` : null,
+    };
+  },
+};
+
+// ======================= 万相（阿里云百炼） =======================
+// 创建：POST {base}/services/aigc/video-generation/video-synthesis（必须带 X-DashScope-Async: enable）
+// 查询：GET {base}/tasks/{task_id}
+// 万相 3.0（wan3.0-video / wan3.0-video-prime）是 All-in-One 模型，按 media[].type 自动路由；
+// 万相 2.7 按任务拆成 -t2v / -i2v / -r2v / -videoedit 四个模型，平台按任务类型自动选用。
+const ossCache = new Map<string, { url: string; exp: number }>();
+
+/** 百炼临时存储（免费，48 小时有效）：先 getPolicy，再表单直传 OSS，得到 oss:// 地址；文件与模型绑定 */
+async function dashscopeUpload(localPath: string, model: string): Promise<string> {
+  const s = settings();
+  const sha = sha256File(localPath);
+  const cacheKey = `${model}:${sha}`;
+  const hit = ossCache.get(cacheKey);
+  if (hit && hit.exp > Date.now()) return hit.url;
+  const pr = await fetch(`${s.dashscopeUploadUrl}?action=getPolicy&model=${encodeURIComponent(model)}`, {
+    headers: { Authorization: `Bearer ${s.dashscopeApiKey}`, 'Content-Type': 'application/json' },
+  });
+  if (!pr.ok) throw new Error(`万相素材上传失败（获取上传凭证）：${await readError(pr)}`);
+  const d = ((await pr.json()) as { data: Record<string, string> }).data;
+  const name = `${sha.slice(0, 24)}${path.extname(localPath).toLowerCase() || '.bin'}`;
+  const key = `${d.upload_dir}/${name}`;
+  const form = new FormData();
+  form.append('OSSAccessKeyId', d.oss_access_key_id);
+  form.append('Signature', d.signature);
+  form.append('policy', d.policy);
+  form.append('x-oss-object-acl', d.x_oss_object_acl);
+  form.append('x-oss-forbid-overwrite', d.x_oss_forbid_overwrite);
+  form.append('key', key);
+  form.append('success_action_status', '200');
+  form.append('file', new Blob([fs.readFileSync(localPath)], { type: mimeOf(localPath) }), name);
+  const up = await fetch(d.upload_host, { method: 'POST', body: form });
+  if (!up.ok) throw new Error(`万相素材上传失败（OSS ${up.status}）：${(await up.text()).slice(0, 200)}`);
+  const url = `oss://${key}`;
+  ossCache.set(cacheKey, { url, exp: Date.now() + 47 * 3600_000 });
+  return url;
+}
+
+/** 图片：公网 URL 或 Base64；视频/音频：公网 URL，本地文件用 PUBLIC_BASE_URL 映射，否则上传到百炼临时存储 */
+async function wanMediaUrl(input: GenInput, model: string): Promise<string> {
+  const s = settings();
+  const r = resolveRef(input.ref);
+  if (r.remoteUrl) return r.remoteUrl;
+  if (!r.localPath) throw new Error(`素材不可用：${input.token}`);
+  if (input.kind === 'image') return toDataUrl(r.localPath, r.mime);
+  return publicUrlFor(r.localPath, s.publicBaseUrl) ?? (await dashscopeUpload(r.localPath, model));
+}
+
+/** 万相 2.7 按任务选模型：Model ID 配置的是前缀（默认 wan2.7），已带 -t2v 等后缀时原样使用 */
+export function wanModelFor(modelKey: string, modelId: string, taskType: TaskType): string {
+  if (modelKey !== 'wan2.7') return modelId;
+  if (/-(t2v|i2v|r2v|videoedit)(-|$)/.test(modelId)) return modelId;
+  const variant = taskType === 't2v' ? 't2v' : taskType === 'reference' ? 'r2v' : taskType === 'edit' ? 'videoedit' : 'i2v';
+  return `${modelId}-${variant}`;
+}
+
+const WAN_STATUS: Record<string, GenerationStatus> = {
+  PENDING: 'queued',
+  RUNNING: 'running',
+  SUCCEEDED: 'succeeded',
+  FAILED: 'failed',
+  CANCELED: 'cancelled',
+  UNKNOWN: 'failed',
+};
+
+export const wan: Provider = {
+  pollIntervalMs: Number(process.env.WAN_POLL_MS) || 15000, // 官方建议约 15 秒查询一次
+  async create({ modelId, prompt, params, taskType, inputs }) {
+    const s = settings();
+    if (!s.dashscopeApiKey) throw new Error('未配置阿里云百炼 API Key（DASHSCOPE_API_KEY）');
+    const v27 = params.model === 'wan2.7';
+    const model = wanModelFor(params.model, modelId, taskType);
+    const media: { type: string; url: string }[] = [];
+    const add = async (type: string, inp: GenInput) => media.push({ type, url: await wanMediaUrl(inp, model) });
+    const imgs = inputs.filter((i) => i.kind === 'image');
+    const vids = inputs.filter((i) => i.kind === 'video');
+    if (v27 && taskType === 'edit') {
+      if (!vids[0]) throw new Error('万相 2.7 编辑视频需要 1 段待编辑视频');
+      await add('video', vids[0]);
+      for (const i of imgs.slice(0, 4)) await add('reference_image', i);
+    } else if (v27 && taskType === 'extend') {
+      if (!vids[0]) throw new Error('万相 2.7 延长视频需要 1 段原视频');
+      await add('first_clip', vids[0]);
+      const last = imgs.find((i) => i.role === 'last_frame');
+      if (last) await add('last_frame', last);
+    } else {
+      for (const inp of inputs) {
+        if (v27 && inp.kind === 'audio') throw new Error('万相 2.7 不支持参考音频，请改用万相 3.0 或移除音频素材');
+        const type = inp.kind === 'image' ? inp.role : inp.kind === 'video' ? 'reference_video' : 'reference_audio';
+        await add(type, inp);
+      }
+    }
+    const parameters: Record<string, unknown> = {
+      resolution: params.resolution.toUpperCase(),
+      watermark: !!params.watermark,
+      // 平台已按官方规范写好提示词，默认关闭智能改写，避免改写打乱素材编号与站位描述
+      prompt_extend: params.enhancePrompt ?? false,
+    };
+    if (params.seed !== undefined && params.seed >= 0) parameters.seed = params.seed;
+    const frameTask = taskType === 'first_frame' || taskType === 'first_last_frame' || (v27 && taskType === 'extend');
+    if (!(v27 && (frameTask || taskType === 'edit'))) parameters.ratio = params.ratio; // 2.7 图生/续写/编辑按输入画面比例
+    if (!(v27 && taskType === 'edit')) parameters.duration = params.duration;
+    if (!v27) parameters.audio = params.generateAudio;
+    const text = adaptPromptForModel(prompt, params.model).trim();
+    const input: Record<string, unknown> = { prompt: text };
+    if (media.length) input.media = media;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${s.dashscopeApiKey}`,
+      'X-DashScope-Async': 'enable',
+    };
+    if (media.some((m) => m.url.startsWith('oss://'))) headers['X-DashScope-OssResourceResolve'] = 'enable';
+    const res = await fetch(`${s.dashscopeBaseUrl}/services/aigc/video-generation/video-synthesis`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, input, parameters }),
+    });
+    if (!res.ok) throw new Error(`万相创建任务失败：${await readError(res)}`);
+    const j = (await res.json()) as { output?: { task_id?: string }; code?: string; message?: string };
+    if (!j.output?.task_id) throw new Error(`万相返回异常：${j.code ?? ''} ${j.message ?? JSON.stringify(j).slice(0, 200)}`.trim());
+    return { taskId: j.output.task_id, meta: { base: s.dashscopeBaseUrl, model, prompt: text } };
+  },
+  async poll(taskId, meta) {
+    const s = settings();
+    const base = (meta.base as string) || s.dashscopeBaseUrl;
+    const res = await fetch(`${base}/tasks/${encodeURIComponent(taskId)}`, { headers: { Authorization: `Bearer ${s.dashscopeApiKey}` } });
+    if (!res.ok) throw new Error(`万相查询失败：${await readError(res)}`);
+    const j = (await res.json()) as {
+      output?: { task_status?: string; video_url?: string; code?: string; message?: string };
+      usage?: { output_video_duration?: number; served_model?: string };
+    };
+    const st = j.output?.task_status ?? 'UNKNOWN';
+    const status = WAN_STATUS[st] ?? 'running';
+    const err = j.output?.code || j.output?.message ? `${j.output.code ?? ''} ${j.output.message ?? ''}`.trim() : st === 'UNKNOWN' ? '任务不存在或已超过 24 小时查询有效期' : null;
+    return {
+      status,
+      videoUrl: j.output?.video_url ?? null,
+      expiresAt: Date.now() + 23 * 3600_000,
+      durationSec: j.usage?.output_video_duration ?? null,
+      error: status === 'failed' || status === 'cancelled' ? err : null,
     };
   },
 };

@@ -1,6 +1,7 @@
 import { AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, Info, Pencil, RotateCcw, Sparkles, TriangleAlert, Wand2, X } from 'lucide-react';
 import { useState } from 'react';
-import type { LintIssue, ScriptPacks, TaskType, TokenizedMaterial, VideoScript } from '../../../shared/types';
+import type { LintIssue, ScriptPacks, TaskType, TokenizedMaterial, VideoModelKey, VideoScript } from '../../../shared/types';
+import { adaptPromptForModel, getModel } from '../../../shared/models';
 import { CAMERA_MOVES, PURPOSE_LABEL, SHOT_SIZES, TASK_LABEL, promptLength } from '../../../shared/compiler';
 import { highlightPrompt, lintCounts } from '../lib/segment';
 import { Badge, Button, IconBtn, Input, StringList, Textarea, Toggle, cx, useToast } from './ui';
@@ -64,6 +65,7 @@ export function ScriptEditor({
   materials,
   taskType,
   emptyHint,
+  model,
 }: {
   script: VideoScript | null;
   onChange: (s: VideoScript) => void;
@@ -77,6 +79,8 @@ export function ScriptEditor({
   materials: TokenizedMaterial[];
   taskType: TaskType;
   emptyHint?: string;
+  /** 当前视频模型；万相会在发送前把素材写法转成「图N」 */
+  model?: VideoModelKey;
 }) {
   const toast = useToast();
   const [instruction, setInstruction] = useState('');
@@ -167,6 +171,12 @@ export function ScriptEditor({
             <div className="max-h-[420px] overflow-y-auto p-3">
               {editing ? <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} minRows={8} /> : <PromptView text={prompt} />}
             </div>
+            {model && getModel(model).refSyntax === '图N' && prompt.trim() && (
+              <details className="border-t border-ink-700 px-3 py-2 text-xs">
+                <summary className="cursor-pointer text-ink-300">实际发送给 {getModel(model).label} 的写法（@图片N → 图N，{'{台词}'} → ：“台词”，&lt;音效&gt; → 音效：…）</summary>
+                <div className="mt-2 whitespace-pre-wrap text-ink-200">{adaptPromptForModel(prompt, model)}</div>
+              </details>
+            )}
             {materials.length > 0 && (
               <div className="flex flex-wrap gap-1.5 border-t border-ink-700 px-3 py-2">
                 {materials.map((m) => (

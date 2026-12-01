@@ -10,11 +10,16 @@ import type { Material, Project, VideoModelKey, VideoParams } from '../../shared
 import { VIDEO_MODELS } from '../../shared/models';
 import { deriveTaskType, tokenizeMaterials } from '../../shared/compiler';
 import { newProject, uid } from '../../shared/graph';
-import { UPLOAD_DIR, getFfmpeg, publicSettings, saveStored, settings, type SettingsPatch as SettingsPatchType } from './config';
+import { DASHSCOPE_REGIONS, UPLOAD_DIR, getFfmpeg, publicSettings, saveStored, settings, type SettingsPatch as SettingsPatchType } from './config';
 import * as db from './db';
 import { listChannelModels, llmAvailable, llmJson, llmLabel } from './llm';
 import { LLM_CHANNELS, type LlmChannelKey } from '../../shared/llm';
 import { runGraph, runPlan, runReviseNode, runScript, runStoryboard, scriptRequestForSegment, type Emit } from './harness/stages';
+import { ensureRequiredPanels, runAssetDesign, runKeyframePlan } from './harness/visual';
+import { applyAssetDesign, applyKeyframePlan } from '../../shared/apply';
+import * as pipeline from './pipeline/runner';
+import { generateAssetImage, generateKeyframeImage } from './pipeline/images';
+import { generateImage, imageAvailable } from './image/seedream';
 import { createGeneration, pollOnce } from './video/service';
 import { buildDemoProject } from './demo';
 
@@ -83,12 +88,17 @@ const SettingsPatch = z.object({
   bedrockRuntimeRegion: z.string().regex(/^[a-z0-9-]*$/, 'AWS 区域格式如 us-east-1').optional(),
   ...Object.fromEntries(KEY_FIELDS.map((k) => [k, z.string().optional()])),
   sandApiKey: z.string().optional(),
+  dashscopeApiKey: z.string().optional(),
+  dashscopeWorkspaceId: z.string().regex(/^[A-Za-z0-9-]*$/, '业务空间 ID 只包含字母、数字与连字符').optional(),
+  dashscopeRegion: z.enum(['', ...DASHSCOPE_REGIONS] as [string, ...string[]]).optional(),
+  dashscopeBaseUrl: z.string().optional(),
   arkBaseUrl: z.string().optional(),
   sandBaseUrl: z.string().optional(),
   publicBaseUrl: z.string().optional(),
   modelIds: z.record(z.string(), z.string()).optional(),
+  imageModelId: z.string().optional(),
   mockVideo: z.boolean().nullable().optional(),
-  clearKeys: z.array(z.enum([...KEY_FIELDS, 'sandApiKey'])).optional(),
+  clearKeys: z.array(z.enum([...KEY_FIELDS, 'sandApiKey', 'dashscopeApiKey'])).optional(),
 });
 api.put(
   '/settings',
@@ -133,11 +143,25 @@ api.post(
       if (!r.ok) throw new Error(`方舟返回 ${r.status}：${(await r.text()).slice(0, 200)}`);
       return { ok: true, message: '火山方舟视频接口连通正常' };
     }
+    if (target === 'image') {
+      if (s.imageMode === 'off') throw new Error('未配置火山方舟 API Key');
+      const t0 = Date.now();
+      const r = await generateImage({ prompt: '产品摄影：一只白色陶瓷马克杯放在浅色木桌上，柔和的自然窗光，背景简洁，画面中不要出现文字', refs: [], size: '1280x720', caption: '生图测试' });
+      return { ok: true, message: `${s.imageMode === 'mock' ? '模拟模式：已生成占位图' : `Seedream 生图正常（${r.model}，${((Date.now() - t0) / 1000).toFixed(1)}s）`}：${r.url}` };
+    }
     if (target === 'sand') {
       if (!s.sandApiKey) throw new Error('未配置 SAND_API_KEY');
       const r = await fetch(`${s.sandBaseUrl}/v2/generations/1`, { headers: { Authorization: `Bearer ${s.sandApiKey}` } });
       if (r.status === 401 || r.status === 403) throw new Error(`Sand AI 鉴权失败（${r.status}）`);
       return { ok: true, message: `Sand AI 接口可达（HTTP ${r.status}，404 表示鉴权通过但任务不存在）` };
+    }
+    if (target === 'dashscope') {
+      if (!s.dashscopeApiKey) throw new Error('未配置 DASHSCOPE_API_KEY');
+      // 查询一个不存在的任务：鉴权失败返回 401/403，鉴权通过时返回任务状态 UNKNOWN 或 4xx 参数错误
+      const r = await fetch(`${s.dashscopeBaseUrl}/tasks/00000000-0000-0000-0000-000000000000`, { headers: { Authorization: `Bearer ${s.dashscopeApiKey}` } });
+      const text = await r.text();
+      if (r.status === 401 || r.status === 403) throw new Error(`百炼鉴权失败（${r.status}）：${text.slice(0, 200)}`);
+      return { ok: true, message: `百炼接口可达（${s.dashscopeBaseUrl}，HTTP ${r.status}）` };
     }
     throw new Error('未知测试目标');
   }),
@@ -176,13 +200,121 @@ api.get(
   }),
 );
 
-api.put(
-  '/projects/:id',
+/** 浏览器保存：按修订号做乐观并发控制；冲突时返回 409 与服务端最新版本，由浏览器合并本地改动后重试 */
+api.put('/projects/:id', (req, res) => {
+  const p = req.body as Project;
+  if (!p || p.id !== req.params.id) return void res.status(400).json({ error: '项目 ID 不匹配' });
+  p.updatedAt = Date.now();
+  try {
+    const saved = db.saveProjectChecked(p);
+    res.json({ ok: true, updatedAt: saved.updatedAt, rev: saved.rev });
+  } catch (e) {
+    if (e instanceof db.RevConflict) return void res.status(409).json({ error: 'conflict', project: e.current });
+    res.status(400).json({ error: (e as Error).message });
+  }
+});
+
+api.get(
+  '/projects/:id/rev',
   wrap((req) => {
-    const p = req.body as Project;
-    if (!p || p.id !== req.params.id) throw new Error('项目 ID 不匹配');
-    p.updatedAt = Date.now();
-    return { ok: true, updatedAt: db.saveProject(p).updatedAt };
+    const rev = db.projectRev(String(req.params.id));
+    if (rev === null) throw new Error('项目不存在');
+    return { rev };
+  }),
+);
+
+// ---------- 创作流水线（服务端后台执行） ----------
+const STAGE_KEYS = ['plan', 'story', 'review_story', 'storyboard', 'assets', 'keyframes', 'review_keyframes', 'scripts', 'videos'] as const;
+const PipelineOptionsBody = z.object({ autoApprove: z.boolean().optional(), generateVideos: z.boolean().optional(), maxRepairs: z.number().int().min(0).max(10).optional() });
+
+api.get(
+  '/projects/:id/pipeline',
+  wrap((req) => {
+    const id = String(req.params.id);
+    const rev = db.projectRev(id);
+    if (rev === null) throw new Error('项目不存在');
+    return { pipeline: pipeline.getState(id), running: pipeline.isRunning(id), rev };
+  }),
+);
+
+api.post(
+  '/projects/:id/pipeline/start',
+  wrap((req) => {
+    const b = z
+      .object({
+        from: z.enum(STAGE_KEYS).optional(),
+        single: z.boolean().optional(),
+        force: z.array(z.enum(STAGE_KEYS)).optional(),
+        instruction: z.string().optional(),
+        options: PipelineOptionsBody.optional(),
+      })
+      .parse(req.body ?? {});
+    return pipeline.startPipeline(String(req.params.id), b);
+  }),
+);
+
+api.post('/projects/:id/pipeline/stop', wrap((req) => pipeline.stopPipeline(String(req.params.id))));
+
+api.post(
+  '/projects/:id/pipeline/options',
+  wrap((req) => pipeline.updateOptions(String(req.params.id), PipelineOptionsBody.parse(req.body ?? {}))),
+);
+
+api.post(
+  '/projects/:id/pipeline/approve',
+  wrap((req) => {
+    const b = z.object({ stage: z.enum(['review_story', 'review_keyframes']), resume: z.boolean().optional() }).parse(req.body ?? {});
+    return pipeline.approve(String(req.params.id), b.stage, b.resume ?? true);
+  }),
+);
+
+// ---------- 生图（元素参考图 / 关键帧画格），结果直接写入服务端项目 ----------
+api.post(
+  '/projects/:id/images/asset',
+  wrap(async (req) => {
+    const b = z.object({ assetId: z.string(), role: z.enum(['face', 'profile', 'outfit', 'full', 'scene', 'scene_reverse', 'plan', 'ref']), instruction: z.string().optional() }).parse(req.body ?? {});
+    const image = await generateAssetImage(String(req.params.id), b.assetId, b.role, b.instruction);
+    return { image, rev: db.projectRev(String(req.params.id)) };
+  }),
+);
+
+api.post(
+  '/projects/:id/images/keyframe',
+  wrap(async (req) => {
+    const b = z.object({ nodeId: z.string(), keyframeId: z.string(), instruction: z.string().optional() }).parse(req.body ?? {});
+    await generateKeyframeImage(String(req.params.id), b.nodeId, b.keyframeId, b.instruction);
+    return { ok: true, rev: db.projectRev(String(req.params.id)) };
+  }),
+);
+
+/** 重新规划某个节点的关键帧画格并生成图片（流式进度） */
+api.post('/projects/:id/keyframes/plan', (req, res) =>
+  stream(res, async (emit) => {
+    const id = String(req.params.id);
+    const nodeId = String(req.body?.nodeId ?? '');
+    const project = db.getProject(id);
+    const node = project?.nodes.find((n) => n.id === nodeId);
+    if (!project || !node) throw new Error('节点不存在');
+    const kfs = llmAvailable() ? (await runKeyframePlan(project, nodeId, emit, req.body?.instruction)).keyframes : ensureRequiredPanels(project, node, []);
+    db.updateProject(id, (d) => applyKeyframePlan(d, nodeId, kfs));
+    if (imageAvailable()) {
+      emit({ type: 'status', message: `生成 ${kfs.length} 张画格…` });
+      await Promise.all(kfs.map((k) => generateKeyframeImage(id, nodeId, k.id).catch(() => undefined)));
+    }
+    return { count: kfs.length, rev: db.projectRev(id) };
+  }),
+);
+
+/** 元素设计（按剧本设计外观与音色），结果直接写入服务端项目 */
+api.post('/projects/:id/assets/design', (req, res) =>
+  stream(res, async (emit) => {
+    const id = String(req.params.id);
+    const project = db.getProject(id);
+    if (!project) throw new Error('项目不存在');
+    if (!llmAvailable()) throw new Error('需要先配置创作 Agent 的 LLM');
+    const r = await runAssetDesign(project, emit);
+    db.updateProject(id, (d) => applyAssetDesign(d, r));
+    return { updated: r.updates.length, added: r.added.length, llm: r.llm, rev: db.projectRev(id) };
   }),
 );
 
@@ -293,7 +425,7 @@ const GenBody = z.object({
   prompt: z.string(),
   taskType: z.enum(['t2v', 'reference', 'first_frame', 'first_last_frame', 'edit', 'extend']),
   params: z.object({
-    model: z.enum(['seedance-2.0-fast', 'seedance-2.0-mini', 'magi-2']),
+    model: z.enum(Object.keys(VIDEO_MODELS) as [VideoModelKey, ...VideoModelKey[]]),
     duration: z.number(),
     ratio: z.string(),
     resolution: z.string(),

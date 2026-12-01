@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, CloudOff, Download, ListChecks, Loader2, PanelLeftClose, PanelLeftOpen, Play, Video } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, CloudOff, Download, ListChecks, Loader2, PanelLeftClose, PanelLeftOpen, Play, Video } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { Project } from '../../../shared/types';
@@ -11,6 +11,7 @@ import { AgentPanel } from '../components/AgentPanel';
 import { NodeInspector } from '../components/NodeInspector';
 import { AssetPanel, PlanPanel, ValidationPanel, VariablesPanel } from '../components/ProjectPanels';
 import { StoryCanvas } from '../components/StoryCanvas';
+import { KeyframeBook, StoryReview } from '../components/Reviews';
 import { Badge, Button, Spinner, Tabs, cx, useToast } from '../components/ui';
 
 export default function WorkspacePage() {
@@ -45,7 +46,7 @@ export default function WorkspacePage() {
 type LeftTab = 'plan' | 'assets' | 'vars' | 'check';
 
 function Shell() {
-  const { project, mutate, saveState, selectedNodeId, gens, actions, pushLog, flush } = useWorkspace();
+  const { project, mutate, saveState, selectedNodeId, gens, actions, pushLog, flush, setOverlay, pipeline } = useWorkspace();
   const { meta } = useMeta();
   const toast = useToast();
   const nav = useNavigate();
@@ -59,28 +60,20 @@ function Shell() {
   const active = [...gens.values()].filter(isActive);
   const autoran = useRef(false);
 
-  // 新项目：一键跑完 策划 → 剧情树 → 分镜 → 脚本
+  // 新项目：交给服务端流水线一键创作（关闭页面也会继续；到检查点暂停等待确认）
   useEffect(() => {
     if (params.get('autorun') !== '1' || autoran.current || !meta) return;
     autoran.current = true;
+    const auto = params.get('auto') === '1';
     setParams({}, { replace: true });
     if (!meta.llm.available) {
-      pushLog('Agent', '未配置 LLM，跳过自动创作。请在「设置」中配置 LLM 渠道，或手动搭建剧情树。', 'error');
+      pushLog('Agent', '未配置 LLM，无法自动创作。请在「设置」中配置 LLM 渠道，或手动搭建剧情树。', 'error');
       return;
     }
-    (async () => {
-      try {
-        pushLog('Agent', '开始自动创作：策划 → 剧情树 → 分镜 → 视频创作脚本');
-        if (!project.plan.logline) await actions.runPlanRefresh({ idea: project.plan.idea, scale: project.plan.scale, visualStyle: project.plan.visualStyle });
-        await actions.runGraph();
-        await actions.batchStoryboards(true);
-        await actions.batchScripts(true);
-        pushLog('Agent', '自动创作完成 🎬 可以为角色上传参考图、逐个检查脚本，然后生成视频并试玩', 'success');
-      } catch (e) {
-        pushLog('Agent', `自动创作中断：${(e as Error).message}`, 'error');
-        toast((e as Error).message, 'error');
-      }
-    })();
+    actions.startPipeline({ from: 'plan', options: { autoApprove: auto } }).catch((e) => {
+      pushLog('Agent', `启动失败：${(e as Error).message}`, 'error');
+      toast((e as Error).message, 'error');
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta]);
 
@@ -110,6 +103,16 @@ function Shell() {
           </Badge>
         )}
         <div className="ml-auto flex items-center gap-1.5">
+          <button onClick={() => setOverlay('story')} disabled={!project.nodes.length} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-300 hover:bg-ink-750 disabled:opacity-40">
+            <ListChecks className="size-3.5" />
+            剧情概览
+            {pipeline?.status === 'waiting_review' && pipeline.current === 'review_story' && <Badge tone="amber">待确认</Badge>}
+          </button>
+          <button onClick={() => setOverlay('keyframes')} disabled={!project.nodes.some((n) => (n.keyframes ?? []).length)} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-300 hover:bg-ink-750 disabled:opacity-40">
+            <BookOpen className="size-3.5" />
+            关键帧画册
+            {pipeline?.status === 'waiting_review' && pipeline.current === 'review_keyframes' && <Badge tone="amber">待确认</Badge>}
+          </button>
           <button
             onClick={() => {
               setLeft('check');
@@ -193,6 +196,8 @@ function Shell() {
         </aside>
       </div>
       {queueOpen && <div className="fixed inset-0 z-30" onClick={() => setQueueOpen(false)} />}
+      <StoryReview />
+      <KeyframeBook />
     </div>
   );
 }

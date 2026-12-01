@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import type { LlmKeyField, LlmModelChoice, PublicSettings, VideoModelKey } from '../../shared/types';
+import { DEFAULT_IMAGE_MODEL } from '../../shared/images';
 import { VIDEO_MODELS } from '../../shared/models';
 import { LLM_CHANNELS, LLM_CHANNEL_LIST, type LlmChannelKey, type LlmProtocol } from '../../shared/llm';
 
@@ -30,10 +31,17 @@ export interface StoredSettings extends Partial<Record<LlmKeyField, string>> {
   bedrockMantleRegion?: string;
   bedrockRuntimeRegion?: string;
   sandApiKey?: string;
+  /** 阿里云百炼（万相）API Key 与接口地址 */
+  dashscopeApiKey?: string;
+  dashscopeWorkspaceId?: string;
+  dashscopeRegion?: string;
+  dashscopeBaseUrl?: string;
   arkBaseUrl?: string;
   sandBaseUrl?: string;
   publicBaseUrl?: string;
   modelIds?: Partial<Record<VideoModelKey, string>>;
+  /** 生图模型（方舟 Seedream）Model ID 或 Endpoint ID */
+  imageModelId?: string;
   mockVideo?: boolean | null;
   /** 旧版字段（读取时兼容） */
   llmProvider?: 'ark' | 'anthropic' | 'none' | 'auto';
@@ -43,7 +51,7 @@ export interface StoredSettings extends Partial<Record<LlmKeyField, string>> {
 
 export interface SettingsPatch extends StoredSettings {
   /** 需要清除的密钥字段 */
-  clearKeys?: (LlmKeyField | 'sandApiKey')[];
+  clearKeys?: (LlmKeyField | 'sandApiKey' | 'dashscopeApiKey')[];
 }
 
 function readStored(): StoredSettings {
@@ -148,10 +156,21 @@ export interface ResolvedSettings {
   llm: ResolvedLlm;
   arkApiKey: string;
   sandApiKey: string;
+  dashscopeApiKey: string;
+  dashscopeWorkspaceId: string;
+  dashscopeRegion: string;
+  dashscopeBaseUrlOverride: string;
+  /** 百炼异步任务接口 Base URL（…/api/v1） */
+  dashscopeBaseUrl: string;
+  /** 百炼临时文件上传接口（只有北京与新加坡地域提供） */
+  dashscopeUploadUrl: string;
   arkBaseUrl: string;
   sandBaseUrl: string;
   publicBaseUrl: string;
   modelIds: Record<VideoModelKey, string>;
+  imageModelId: string;
+  /** real=调用 Seedream；mock=模拟模式生成占位图；off=未配置方舟 Key（不生图） */
+  imageMode: 'real' | 'mock' | 'off';
   mockVideo: boolean;
 }
 
@@ -210,10 +229,45 @@ function resolveLlm(arkBaseUrl: string): ResolvedLlm {
   return { mode, channel, keys, regions, choices, endpointOverrides: stored.llmEndpoints ?? {}, endpoints };
 }
 
+/** 视频模型 Model ID 的环境变量 */
+const MODEL_ID_ENV: Record<VideoModelKey, string> = {
+  'seedance-2.0-fast': 'SEEDANCE_FAST_MODEL_ID',
+  'seedance-2.0-mini': 'SEEDANCE_MINI_MODEL_ID',
+  'magi-2': 'MAGI_MODEL_ID',
+  'wan3.0-video': 'WAN3_MODEL_ID',
+  'wan3.0-video-prime': 'WAN3_PRIME_MODEL_ID',
+  'wan2.7': 'WAN27_MODEL_PREFIX',
+};
+
+/** 百炼地域（万相 3.0 API 参考列出的业务空间专属域名地域） */
+export const DASHSCOPE_REGIONS = ['cn-beijing', 'ap-southeast-1', 'ap-northeast-1', 'eu-central-1', 'us-east-1', 'cn-hongkong'];
+
+/**
+ * 百炼接口地址：手动覆盖 > 业务空间专属域名 https://{WorkspaceId}.{region}.maas.aliyuncs.com/api/v1 > 旧版公共域名（北京 / 新加坡）。
+ * 万相 3.0 的 API 参考只列出了业务空间专属域名；2.x 文档说明旧域名仍可使用。
+ */
+function resolveDashscope() {
+  const env = process.env;
+  const workspace = pick(stored.dashscopeWorkspaceId, env.DASHSCOPE_WORKSPACE_ID);
+  const region = pick(stored.dashscopeRegion, env.DASHSCOPE_REGION) || 'cn-beijing';
+  const override = trimSlash(pick(stored.dashscopeBaseUrl, env.DASHSCOPE_BASE_URL));
+  const legacy = region === 'ap-southeast-1' ? 'https://dashscope-intl.aliyuncs.com/api/v1' : 'https://dashscope.aliyuncs.com/api/v1';
+  const base = override || (workspace ? `https://${workspace}.${region}.maas.aliyuncs.com/api/v1` : legacy);
+  return {
+    dashscopeWorkspaceId: workspace,
+    dashscopeRegion: region,
+    dashscopeBaseUrlOverride: override,
+    dashscopeBaseUrl: base,
+    dashscopeUploadUrl: `${override || legacy}/uploads`,
+  };
+}
+
 export function settings(): ResolvedSettings {
   const env = process.env;
   const arkApiKey = pick(stored.arkApiKey, env.ARK_API_KEY);
   const sandApiKey = pick(stored.sandApiKey, env.SAND_API_KEY);
+  const dashscopeApiKey = pick(stored.dashscopeApiKey, env.DASHSCOPE_API_KEY);
+  const ds = resolveDashscope();
   const arkBaseUrl = trimSlash(pick(stored.arkBaseUrl, env.ARK_BASE_URL) || 'https://ark.cn-beijing.volces.com/api/v3');
   const envMock = env.MOCK_VIDEO;
   const mockVideo =
@@ -221,19 +275,21 @@ export function settings(): ResolvedSettings {
       ? stored.mockVideo
       : envMock !== undefined && envMock !== ''
         ? envMock === '1' || envMock === 'true'
-        : !arkApiKey && !sandApiKey;
+        : !arkApiKey && !sandApiKey && !dashscopeApiKey;
   return {
     llm: resolveLlm(arkBaseUrl),
     arkApiKey,
     sandApiKey,
+    dashscopeApiKey,
+    ...ds,
     arkBaseUrl,
     sandBaseUrl: trimSlash(pick(stored.sandBaseUrl, env.SAND_BASE_URL) || 'https://api.sand.ai'),
     publicBaseUrl: trimSlash(pick(stored.publicBaseUrl, env.PUBLIC_BASE_URL)),
-    modelIds: {
-      'seedance-2.0-fast': pick(stored.modelIds?.['seedance-2.0-fast'], env.SEEDANCE_FAST_MODEL_ID) || VIDEO_MODELS['seedance-2.0-fast'].defaultModelId,
-      'seedance-2.0-mini': pick(stored.modelIds?.['seedance-2.0-mini'], env.SEEDANCE_MINI_MODEL_ID) || VIDEO_MODELS['seedance-2.0-mini'].defaultModelId,
-      'magi-2': pick(stored.modelIds?.['magi-2'], env.MAGI_MODEL_ID) || VIDEO_MODELS['magi-2'].defaultModelId,
-    },
+    modelIds: Object.fromEntries(
+      (Object.keys(VIDEO_MODELS) as VideoModelKey[]).map((k) => [k, pick(stored.modelIds?.[k], env[MODEL_ID_ENV[k]]) || VIDEO_MODELS[k].defaultModelId]),
+    ) as Record<VideoModelKey, string>,
+    imageModelId: pick(stored.imageModelId, env.SEEDREAM_MODEL_ID) || DEFAULT_IMAGE_MODEL,
+    imageMode: mockVideo ? 'mock' : arkApiKey ? 'real' : 'off',
     mockVideo,
   };
 }
@@ -276,10 +332,16 @@ export async function publicSettings(): Promise<PublicSettings> {
     },
     hasArkKey: !!s.arkApiKey,
     hasSandKey: !!s.sandApiKey,
+    hasDashscopeKey: !!s.dashscopeApiKey,
+    dashscopeBaseUrl: s.dashscopeBaseUrl,
+    dashscopeWorkspaceId: s.dashscopeWorkspaceId,
+    dashscopeRegion: s.dashscopeRegion,
+    dashscopeBaseUrlOverride: s.dashscopeBaseUrlOverride,
     arkBaseUrl: s.arkBaseUrl,
     sandBaseUrl: s.sandBaseUrl,
     publicBaseUrl: s.publicBaseUrl,
     modelIds: s.modelIds,
+    image: { modelId: s.imageModelId, mode: s.imageMode },
     mockVideo: s.mockVideo,
     ffmpeg: !!(await getFfmpeg()),
   };

@@ -72,6 +72,7 @@
 - 首/尾帧：官方 **Ark 兼容接口** `POST /compatible/ark/api/v3/contents/generations/tasks`（原生接口不支持 role）。不得传 `watermark`、`return_last_frame` 等字段。
 - 规格：1080p，4–30 秒，图 10 / 视频 5（总 ≤30s）/ 音频 5（总 ≤30s）；限流 20 次/分钟创建、5 个并发；价格 0.08 USD/秒。
 - 现状：**邀请制 Beta**，暂不支持自助充值。
+- 素材指代：create-generation 文档只说明 `reference_image` 最多 10 张，**没有给出提示词里指向某一张参考图的写法**，也没有提示词指南。平台沿用与 Seedance、万相一致的分层参考与 `@图片N` 编号（parts 数组里同类素材按顺序排列）。
 
 ## 4. 创作 Agent 的 LLM 渠道（2026-11-28 核对）
 
@@ -119,3 +120,76 @@
 - 聚合平台，Key 为 `sk-` 开头，`Authorization: Bearer`。OpenAI 兼容接口 Base URL `https://api.geziapi.com/v1`（Chat Completions、Responses）；Claude Code 方式的 Anthropic 原生接口 Base URL 为 `https://api.geziapi.com`（不加 `/v1`，`ANTHROPIC_AUTH_TOKEN`）。
 - `GET /v1/models` 返回可用模型（与 OpenAI 格式一致，含 `supported_endpoint_types`）；模型名必须与模型广场一字不差，分组（倍率）在创建 Key 时选择，默认 auto 低价优先。
 - 文档示例中的模型名：`claude-opus-4-6`、`claude-sonnet-4-6`、`gpt-5.5`、`gpt-5.4`、`deepseek-v3.2-251201`。文档未说明各模型支持哪些结构化输出参数，平台对它们采用"先严格、被拒（400）再降级"的策略。
+
+## 5. 生图（Seedream）与错误码（2026-12-01 核对）
+
+来源：火山方舟《图片生成 API》`docs.volcengine.com/docs/zh/ark/image-generation-api.md`、《Seedream 4.0-5.0 提示词指南》`seedream-4-0-5-0-prompt-guide.md`、《Seedream 5.5》`seedream-5-5.md`、《模型列表》`model-list.md`、《错误码》`error-codes.md`（`npm run fetch-docs` 下载到 `docs/reference/`）。
+
+### 5.1 图片生成 API
+- `POST https://ark.cn-beijing.volces.com/api/v3/images/generations`，API Key 鉴权（与 Seedance 同一个 Key）。
+- 模型（模型列表）：`doubao-seedream-5-5-261028`（Seedream 5.5；2026-12-05 起默认 50 IPM）、`doubao-seedream-5-0-pro-260628`、`doubao-seedream-5-0-flash-260915`（500 IPM）、`doubao-seedream-4-0-260415`（500 IPM，支持组图）。
+- `image`：string / string[]，URL 或 `data:image/<小写格式>;base64,…`；5.5 / 5.0 最多 10 张参考图，4.0 最多 14 张。
+- `size`：方式 1 为分辨率档位（`1K`/`1.5K`/`2K`，在提示词里描述宽高比），方式 2 为 `宽x高`，两者不可混用。方式 2 的总像素范围：5.5 为 [1280x720, 2880x2880]，5.0 为 [1280x720, 2048x2048x1.1025]，4.0 为 [1280x720, 4096x4096]；宽高比 [1/16, 16]。本平台按画幅取 1.5K 档位的映射值（16:9 → `2048x1152`，1:1 → `1536x1536`，3:4 → `1344x1792` 等），同时满足所有型号。
+- `output_format`（png/jpeg）只有 5.x 支持；`sequential_image_generation` 只有 4.0 支持（5.x 明确"不支持配置"）；`watermark` 默认 true（右下角"AI 生成"），本平台默认关闭；`response_format` 默认 `url`（24 小时有效），本平台用 `b64_json` 直接落盘。
+- 响应：`data[].b64_json | url`、`data[].size`；组图失败项带 `data[].error`；顶层 `error.code / message`。
+
+### 5.2 提示词要点（官方指南）
+- 自然语言写清"主体 + 行为 + 环境"，再补风格、色彩、光影、构图；写明图片用途（如"角色设定图""电影分镜画格"）。
+- 参考图生图：先指明要保留的参考对象（"参考图1中的人物形象"），再描述要生成的画面；多图时逐一说明"图N"的作用。
+- 中文提示词不超过 300 字。
+
+### 5.3 错误码（用于视频失败诊断）
+- 审核类（400）：`InputText/InputImage/InputVideo/InputAudioSensitiveContentDetected`（输入敏感）、`*.PolicyViolation`（可能涉及版权）、`Input(Image|Video)SensitiveContentDetected.PrivacyInformation`（含真人）、`Output(Video|Audio|Image)SensitiveContentDetected`（生成结果敏感）、`OutputVideoSensitiveContentDetected.PolicyViolation`（生成的视频可能涉及版权）。
+- 参数类（400）：`InvalidParameter.TaskTypeMismatch`（模型按提示词与素材判定的任务类型与请求不一致）、`InvalidParameter.TaskTypeConstraint`、`InvalidParameter`、`MissingParameter`。
+- 账号类：`AuthenticationError`（401）、`AccountOverdueError` / `OperationDenied.ServiceOverdue`（欠费）、`ModelNotOpen` / `InvalidEndpointOrModel.NotFound`（未开通 / 不存在）、`SetLimitExceeded`（安心体验模式用量上限）。
+- 限流类（429）：`RateLimitExceeded.*`、`ModelAccount(Rpm|Tpm|Ipm)RateLimitExceeded`、`ServerOverloaded`、`RequestBurstTooFast`、`QuotaExceeded`（排队任务数超限时）等。
+- 平台据此把失败分为"需要人工（账号/额度/开通）""可原样重试（限流/繁忙/网络）""需要修改输入（审核/版权/参数）"三类，分别停止队列、退避重试、交给诊断 Agent 修复（`shared/errors.ts`）。
+
+
+## 6. 分层参考与站位板（2026-12-01 核对）
+
+来源：《Seedance 2.0 系列提示词指南》（`seedance-2-0-prompt-guide`）的「人脸参考不准确」「双胞胎问题」「视频延长画质劣化」「图片参考」各节，以及官方 sd2-pe 优化技能；另参考短剧制作中的"绿幕式"分层参考经验。
+
+- **人脸参考要独立**：指南把"参考图混用"（人脸与全身/姿态/服装/细节图合并在一张图里）和"人脸占比过小"列为人脸不准、中途换脸、撞脸明星被审核拦截的根因；解决方案是单独一张只含头部的大头照，并在提示词中写"面部特征参考图片1（大头照），妆造参考图片2"，越需要精准参考的素材越靠前。
+- **不用多视图**：人物三视图 / 多视图易被识别成多个主体，引起 ID 漂移与双胞胎；sd2-pe 技能会主动建议把多视图拆成大头照 + 全身照，也建议把九宫格拆成单图。
+- **服装可以单独参考**：多元素参考示例"图片1里的女孩身着图片2中的服装"——人物与服装分别给图，各自绑定。
+- **分镜图可以做构图参考**：指南有"多宫格分镜图参考"（各分镜构图按顺序出现）与"分镜图参考"（参考图片3中的分镜构图…切换至图片4的画面和构图）两类示例。
+- **白模**：指南在"视频延长画质劣化"中建议先把视频转成"纯白 3D 模型、无色彩无纹理"的白模视频再续写——模型能从白模里读出结构与运动，而不继承外观。
+- **限制**：图片参考最多 9 张；首帧/首尾帧与全模态参考互斥（站位板只能作参考图，不能作首帧）；不支持直接上传含真人人脸的参考素材。
+
+平台据此的实现见 README「分层参考」一节：正脸 / 人台服装 / 侧脸（只用于生图）/ 主视角与反打空镜 / 平面图（只用于生图）/ 道具，以及每个片段一张白模站位分镜板。
+
+## 7. 万相（阿里云百炼，2026-12-01 核对）
+
+来源：[万相 3.0 API 参考](https://help.aliyun.com/zh/model-studio/wan3-video-generation-api-reference)、[万相 3.0 调用指南](https://help.aliyun.com/zh/model-studio/wan3-video-generation-guide)、[万相 3.0 Prompt 指南](https://help.aliyun.com/zh/model-studio/wan3-video-generation-prompt-guide)、[万相 2.7 文生视频](https://help.aliyun.com/zh/model-studio/text-to-video-api-reference) / [图生视频](https://help.aliyun.com/zh/model-studio/image-to-video-general-api-reference) / [参考生视频](https://help.aliyun.com/zh/model-studio/wan-video-to-video-api-reference) / [视频编辑](https://help.aliyun.com/zh/model-studio/wan-video-editing-api-reference) API 参考、[上传临时文件](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)、[模型价格](https://help.aliyun.com/zh/model-studio/model-pricing)、[错误码](https://help.aliyun.com/zh/model-studio/error-code)（在帮助中心页面地址后加 `.md` 可取得 Markdown 原文，`npm run fetch-docs` 会下载到 `docs/reference/`）。
+
+### 7.1 接口
+- 创建：`POST https://{WorkspaceId}.{地域}.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis`，必须带 `X-DashScope-Async: enable`；返回 `output.task_id`（24 小时内可查）。2.x 文档说明旧域名 `https://dashscope.aliyuncs.com`（新加坡 `dashscope-intl`）仍可用；万相 3.0 文档只列出业务空间专属域名（北京、新加坡、东京、法兰克福、弗吉尼亚、香港）。
+- 查询：`GET {base}/tasks/{task_id}`，`task_status` 为 PENDING / RUNNING / SUCCEEDED / FAILED / CANCELED / UNKNOWN；成功返回 `output.video_url`（24 小时有效）与 `usage.output_video_duration`；失败带 `output.code / message`。官方建议约 15 秒轮询一次。
+- 本地文件：图片可用 `data:{mime};base64,…`；视频/音频需公网 URL 或临时 URL。临时 URL：`GET {旧域名}/api/v1/uploads?action=getPolicy&model=<模型>` 取上传凭证，表单直传 OSS（`OSSAccessKeyId / Signature / policy / x-oss-object-acl / x-oss-forbid-overwrite / key / success_action_status / file`），得到 `oss://{upload_dir}/{文件名}`，48 小时有效且与模型绑定；调用模型时必须带 `X-DashScope-OssResourceResolve: enable`。只有北京与新加坡提供。
+
+### 7.2 万相 3.0 / 3.0 Prime（`wan3.0-video` / `wan3.0-video-prime`）
+- All-in-One：只传 prompt 为文生；`media[].type` 为 `first_frame` / `last_frame` 为首帧/首尾帧；`reference_image`（≤10）/ `reference_video`（≤5，总 ≤15 秒）/ `reference_audio`（≤5，总 ≤15 秒）为全模态参考；`reference_video` + 提示词里的"编辑 / 延长"意图为编辑与延长；另有 `file` / `link`（文档、网页）。首帧/首尾帧与参考类素材**互斥**（错误信息："The two modes are mutually exclusive"）。
+- 参数：`resolution` 480P / 720P / 1080P（默认 1080P）；`ratio` adaptive（默认）/ 21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；`duration` 2–30 或 -1（智能时长），有视频输入时输入 + 输出 ≤30 秒；`audio`（默认 true）；`seed`；`prompt_extend`（默认 true）；`watermark`（默认 false）。prompt ≤20000 字符。
+- Prime：能力对齐标准版；资源紧张时个别任务降级为标准版推理并按标准版计费（`usage.served_model`）。
+- 价格（北京，2026-12-01）：标准版 480P 0.3 / 720P 0.6 / 1080P 1.2 元/秒（标注限时 7 折）；Prime 0.45 / 0.9 / 1.8 元/秒。
+
+**Prompt 指南中与分层参考直接相关的内容**：
+- 任务类型表把「主体参考（人/物/场景/虚拟角色的参考图）」「多宫格分镜 / 故事板参考」「白模参考 / 渲染」「关键帧参考」都列为正式能力。
+- 素材按上传顺序编号，图片、视频、音频分别计数，写"图N / 视频N / 音频N"；两个及以上必须写编号；同一素材可按形象、动作、音色等不同用途分开引用。示例写法"图2 作为男性角色唯一形象参考；图3 作为女性角色唯一形象参考"、"主体锁定：小女孩图6、棒棒糖图7"。
+- 故事板：开头声明故事板只用于分镜指导（"禁止将故事板作为单张图像生成视频"），按从左上到右下逐格描述景别、运镜与主体位置，宫格没体现的环境/光线由提示词补充；分段数量不必与宫格一一对应。
+- 多镜头："镜头序号 + 时间戳 + 分镜内容"，也接受只标序号的写法（"镜头1：远景……"）。台词写成"角色 + 说话动词 + 冒号 + 引号内容"；不要台词时写"无台词"。
+
+### 7.3 万相 2.7（按任务拆成四个模型）
+- `wan2.7-t2v`：prompt ≤5000；720P / 1080P；ratio 16:9 / 9:16 / 1:1 / 4:3 / 3:4；2–15 秒；可选 `audio_url`；无 `audio` 开关。
+- `wan2.7-i2v`：`first_frame`（+ `last_frame`）或 `first_clip`（视频续写，`duration` 为含原视频的总时长）；可选 `driving_audio`；不传 ratio（按输入画面比例）；2–15 秒。
+- `wan2.7-r2v`：`reference_image` + `reference_video` 合计 ≤5，可再加 1 张 `first_frame`；每个主体参考只含一个角色；参考图可以是背景；"当参考图片为多宫格（故事板图像）时，提示词建议按照多分镜的形式描述……建议单次仅输入一张多宫格图"；含参考视频时 2–10 秒，否则 2–15 秒；音色用参考素材上的 `reference_voice`。
+- `wan2.7-videoedit`：1 段 `video`（2–10 秒）+ ≤4 张 `reference_image`；`duration` 默认 0（沿用原视频）。
+- 价格（北京）：720P 0.6 / 1080P 1 元/秒。
+
+### 7.4 未接入的型号
+- 万相 2.6（`wan2.6-r2v` / `-r2v-flash` 等）走旧版协议：参考素材放在 `reference_urls`，用 "character1、character2" 指代，**每个参考只能是单个角色**，不能传场景空镜和站位板，与分层参考不兼容。2.6-r2v-flash 720P 有声 0.3 元/秒、无声 0.15 元/秒，是最便宜的参考生视频型号。
+- 万相 2.5 及更早（t2v / i2v / kf2v）没有参考生视频。
+
+### 7.5 错误码（用于失败诊断）
+`DataInspectionFailed`（输入或输出疑似敏感内容，按错误信息里的 Input / Output 区分）、`IPInfringementSuspect`（输入涉嫌知识产权侵权）、`InvalidApiKey`、`Arrearage`（欠费）、`AllocationQuota.FreeTierOnly`（免费额度用完即停）、`Throttling.*`（限流）、`ModelNotFound` / `Model.AccessDenied`、`InternalError.*`、`InvalidParameter`、`InvalidFile.*`。

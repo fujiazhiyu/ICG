@@ -2,12 +2,14 @@ import { ChevronDown, Flag, Plus, Sparkles, Trash2, Wand2, X } from 'lucide-reac
 import { useState } from 'react';
 import type { Choice, CondOp, StoryNode } from '../../../shared/types';
 import { describeCondition, describeEffect, newChoice, newSegment } from '../../../shared/graph';
+import { refStrategyOf } from '../../../shared/imagePrompts';
 import { autoMaterials } from '../../../shared/inputs';
 import { findNode, useWorkspace } from '../lib/workspace';
 import { SegmentEditor } from './SegmentEditor';
+import { KeyframePanel } from './Reviews';
 import { Badge, Button, Field, IconBtn, Input, Select, Tabs, Textarea, cx, useToast } from './ui';
 
-type Tab = 'story' | 'segments';
+type Tab = 'story' | 'segments' | 'keyframes';
 
 export function NodeInspector({ nodeId }: { nodeId: string }) {
   const { project, mutate, setSelectedNodeId, actions, busy } = useWorkspace();
@@ -17,6 +19,7 @@ export function NodeInspector({ nodeId }: { nodeId: string }) {
   const [openSeg, setOpenSeg] = useState<string | null>(null);
   const [instruction, setInstruction] = useState('');
   const [sbInstruction, setSbInstruction] = useState('');
+  const [kfInstruction, setKfInstruction] = useState('');
   if (!node) return null;
 
   const upd = (fn: (n: StoryNode) => void) =>
@@ -69,12 +72,35 @@ export function NodeInspector({ nodeId }: { nodeId: string }) {
           items={[
             { value: 'story', label: '剧情与分支' },
             { value: 'segments', label: '分镜 · 脚本 · 视频', badge: <span className="text-[10px] text-ink-400">{node.segments.length}</span> },
+            { value: 'keyframes', label: '关键帧', badge: <span className="text-[10px] text-ink-400">{node.keyframes?.length ?? 0}</span> },
           ]}
         />
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {tab === 'story' ? (
+        {tab === 'keyframes' ? (
+          <div className="space-y-3">
+            <div className="rounded-lg bg-ink-850 p-2 text-[11px] leading-relaxed text-ink-400">
+              {refStrategyOf(project) === 'layered' ? (
+                <>每个片段一张<b className="text-ink-200">站位分镜板</b>（白模人偶 + 实景，一格一个镜头，作为视频的构图/站位参考）；抉择节点有<b className="text-ink-200">抉择瞬间</b>、结局有<b className="text-ink-200">定格画面</b>（真实人物形象）。悬停画格可重画、编辑或上传替换。</>
+              ) : (
+                <>漫画式画格：每个片段的<b className="text-ink-200">首帧</b>（也是该片段视频的首帧参考）、抉择节点的<b className="text-ink-200">抉择瞬间</b>、结局的<b className="text-ink-200">定格画面</b>。悬停画格可重画、编辑描述或上传替换。</>
+              )}
+            </div>
+            <div className="flex gap-1.5">
+              <Input value={kfInstruction} onChange={(e) => setKfInstruction(e.target.value)} placeholder="重新规划画格的要求（可留空）" className="h-7 flex-1 text-xs" />
+              <Button size="xs" variant="outline" loading={!!busy[`kfplan:${node.id}`]} disabled={!node.segments.length} onClick={() => void actions.replanKeyframes(node.id, kfInstruction).catch((e) => toast(e.message, 'error'))}>
+                {(node.keyframes ?? []).length ? '重新规划' : '生成画格'}
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(node.keyframes ?? []).map((k) => (
+                <KeyframePanel key={k.id} node={node} kf={k} compact />
+              ))}
+            </div>
+            {!(node.keyframes ?? []).length && <div className="rounded-lg border border-dashed border-ink-700 p-6 text-center text-xs text-ink-400">{node.segments.length ? '还没有关键帧画格' : '先生成分镜，再规划关键帧'}</div>}
+          </div>
+        ) : tab === 'story' ? (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <Field label="节点类型">

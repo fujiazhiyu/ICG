@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_DIR } from './config';
-import type { Generation, Project, ProjectSummary } from '../../shared/types';
+import type { Generation, PipelineState, Project, ProjectSummary } from '../../shared/types';
 
 const db = new DatabaseSync(path.join(DATA_DIR, 'studio.db'));
 db.exec(`
@@ -34,6 +34,11 @@ db.exec(`
     duration REAL,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS pipelines (
+    project_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS sand_assets (
     sha256 TEXT PRIMARY KEY,
     asset_id TEXT NOT NULL,
@@ -55,6 +60,35 @@ export function getProject(id: string): Project | null {
   return row ? (JSON.parse(row.data) as Project) : null;
 }
 
+export class RevConflict extends Error {
+  constructor(public current: Project) {
+    super('项目已被其他操作更新');
+  }
+}
+
+/** 浏览器保存：校验修订号（base 为浏览器拿到的修订号），一致才写入并 +1；否则抛出冲突，由浏览器合并后重试 */
+export function saveProjectChecked(p: Project): Project {
+  const cur = getProject(p.id);
+  const curRev = cur?.rev ?? 0;
+  if (cur && (p.rev ?? 0) !== curRev) throw new RevConflict(cur);
+  return saveProject({ ...p, rev: curRev + 1 });
+}
+
+/** 服务端原子更新：读取最新版本 → 修改 → 修订号 +1（Node 单线程 + 同步 SQLite，期间不会被打断） */
+export function updateProject(id: string, recipe: (draft: Project) => void | boolean): Project | null {
+  const cur = getProject(id);
+  if (!cur) return null;
+  if (recipe(cur) === false) return cur; // 返回 false 表示没有改动，不写入
+  cur.rev = (cur.rev ?? 0) + 1;
+  cur.updatedAt = Date.now();
+  return saveProject(cur);
+}
+
+export function projectRev(id: string): number | null {
+  const p = getProject(id);
+  return p ? (p.rev ?? 0) : null;
+}
+
 export function saveProject(p: Project): Project {
   db.prepare(
     'INSERT INTO projects (id, title, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title = excluded.title, data = excluded.data, updated_at = excluded.updated_at',
@@ -64,6 +98,27 @@ export function saveProject(p: Project): Project {
 
 export function deleteProject(id: string) {
   db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+  db.prepare('DELETE FROM pipelines WHERE project_id = ?').run(id);
+}
+
+// ---------- pipelines ----------
+export function getPipeline(projectId: string): PipelineState | null {
+  const row = db.prepare('SELECT data FROM pipelines WHERE project_id = ?').get(projectId) as { data: string } | undefined;
+  return row ? (JSON.parse(row.data) as PipelineState) : null;
+}
+
+export function savePipeline(p: PipelineState): PipelineState {
+  db.prepare('INSERT INTO pipelines (project_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at').run(
+    p.projectId,
+    JSON.stringify(p),
+    p.updatedAt,
+  );
+  return p;
+}
+
+export function listPipelines(): PipelineState[] {
+  const rows = db.prepare('SELECT data FROM pipelines').all() as { data: string }[];
+  return rows.map((r) => JSON.parse(r.data));
 }
 
 // ---------- generations ----------

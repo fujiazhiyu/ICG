@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Clapperboard, FileUp, FolderOpen, GitBranch, Library, Play, Plus, Sparkles, Trash2, Video, Wand2 } from 'lucide-react';
+import { ArrowRight, Bot, Clapperboard, FileUp, FolderOpen, GitBranch, Library, Play, Plus, Sparkles, Trash2, Video, Wand2, Image as ImageIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ProjectSummary, Scale, VideoModelKey } from '../../../shared/types';
@@ -15,12 +15,12 @@ const SCALES: { value: Scale; label: string; desc: string }[] = [
 ];
 
 const PIPELINE = [
-  { icon: <Sparkles className="size-4" />, title: '策划', desc: '一句话 → 策划案、风格锚定' },
-  { icon: <Library className="size-4" />, title: '元素库', desc: '角色/场景/道具 · 稳定特征 · 参考图' },
-  { icon: <GitBranch className="size-4" />, title: '剧情树', desc: '分支 · 条件 · 数值 · 多结局' },
+  { icon: <Sparkles className="size-4" />, title: '策划', desc: '一句话 → 基调、风格、梗概' },
+  { icon: <GitBranch className="size-4" />, title: '剧本 · 检查点 1', desc: '分支 · 条件 · 结局 · 剧情概览' },
   { icon: <Clapperboard className="size-4" />, title: '分镜', desc: '片段 = 一次生成 · 一镜一运镜' },
-  { icon: <Wand2 className="size-4" />, title: '视频脚本', desc: '朴素描述 → Seedance 标准化脚本' },
-  { icon: <Video className="size-4" />, title: '生成 & 试玩', desc: 'Seedance 2.0 / MAGI-2 · 尾帧承接' },
+  { icon: <Library className="size-4" />, title: '元素素材', desc: '按剧本设计角色/场景/道具 · 参考图' },
+  { icon: <ImageIcon className="size-4" />, title: '站位板 · 检查点 2', desc: '分层参考图 + 白模站位分镜板 · 抉择瞬间必出图' },
+  { icon: <Video className="size-4" />, title: '脚本 → 视频', desc: '依赖排队 · 失败自动诊断修复' },
 ];
 
 const IDEAS = ['暴雨夜的便利店来了一个浑身湿透的陌生人', '穿越回 1998 年的高考考场，我只有一次改写答案的机会', '仙门大比前夜，师姐把一枚碎掉的玉佩交到我手里', '赛博城市里，我的 AI 女友开始拒绝执行指令'];
@@ -31,6 +31,7 @@ export default function Home() {
   const { meta } = useMeta();
   const [idea, setIdea] = useState('');
   const [scale, setScale] = useState<Scale>('mini');
+  const [autoApprove, setAutoApprove] = useState(false);
   const [style, setStyle] = useState(STYLE_PRESETS[0]);
   const [ratio, setRatio] = useState<'16:9' | '9:16'>('16:9');
   const [model, setModel] = useState<VideoModelKey>('seedance-2.0-fast');
@@ -51,7 +52,7 @@ export default function Home() {
         plan: { idea: idea.trim(), logline: '', genre: '', theme: '', world: '', tone: '', visualStyle: style, scale },
         settings: { ratio, defaultModel: model, resolution: normalizeResolution(model, '720p'), defaultDuration: 10, generateAudio: true, watermark: false },
       });
-      nav(`/project/${p.id}${autorun ? '?autorun=1' : ''}`);
+      nav(`/project/${p.id}${autorun ? `?autorun=1${autoApprove ? '&auto=1' : ''}` : ''}`);
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -65,10 +66,10 @@ export default function Home() {
         {/* Hero */}
         <div className="text-center">
           <Badge tone="accent" className="mb-4">
-            <Bot className="size-3" /> 互动影游创作 Harness · Seedance 2.0 / MAGI-2
+            <Bot className="size-3" /> 互动影游创作 Harness · Seedance 2.0 / MAGI-2 / 万相
           </Badge>
           <h1 className="bg-gradient-to-br from-white via-ink-100 to-accent-300 bg-clip-text text-4xl font-bold tracking-tight text-transparent">一句话，拍一部可以玩的电影</h1>
-          <p className="mt-3 text-sm text-ink-300">创作 Agent 帮你完成 策划 → 剧情树 → 分镜 → 标准化视频脚本 → 生成 → 试玩，每一步都可以人工接管</p>
+          <p className="mt-3 text-sm text-ink-300">创作 Agent 在后台完成 策划 → 剧本 → 分镜 → 元素素材 → 关键帧 → 视频脚本 → 视频，两个检查点由你把关，每一步都可以人工接管</p>
         </div>
 
         <div className="mx-auto mt-8 max-w-3xl rounded-2xl border border-ink-600 bg-ink-800/80 p-4 shadow-[0_30px_80px_-30px_rgba(124,92,255,0.45)]">
@@ -114,6 +115,10 @@ export default function Home() {
               </select>
             </div>
             <div className="flex items-center justify-end gap-2">
+              <label className="mr-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-400" title="关闭时：剧情概览与关键帧画册两个检查点会暂停等你确认；开启后全程自动，直到生成完所有视频">
+                <input type="checkbox" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} className="accent-accent-500" />
+                检查点自动通过（全自动生成到视频）
+              </label>
               <Button variant="ghost" onClick={() => void start(false)} loading={creating}>
                 手动创作
               </Button>

@@ -4,7 +4,8 @@ import type { Continuity, DialogueLine, Material, Segment, Shot, StoryNode, Vide
 import { ANGLES, CAMERA_MOVES, SHOT_SIZES, TASK_LABEL, effectiveMaterials } from '../../../shared/compiler';
 import { MODEL_LIST } from '../../../shared/models';
 import { newShot, uid } from '../../../shared/graph';
-import { autoMaterials } from '../../../shared/inputs';
+import { syncAutoMaterials } from '../../../shared/inputs';
+import { CATEGORY_LABEL, REPAIR_LABEL, type FailureCategory } from '../../../shared/errors';
 import { api } from '../lib/api';
 import { useMeta } from '../lib/meta';
 import { STATUS_LABEL, compileSegment, isActive, lintCounts } from '../lib/segment';
@@ -17,7 +18,7 @@ import { Badge, Button, Field, IconBtn, Input, Select, Tabs, Textarea, Toggle, c
 type Sub = 'board' | 'materials' | 'script' | 'gen';
 
 const CONTINUITY: { value: Continuity; label: string; desc: string }[] = [
-  { value: 'none', label: '独立生成', desc: '不承接上一片段' },
+  { value: 'none', label: '独立生成', desc: '不承接上一片段；有关键帧时用本片段关键帧作首帧参考，可与其他片段并行生成' },
   { value: 'reference', label: '参考承接', desc: '上一片段尾帧作为 @图片1 参考首帧，可与角色/场景参考共存' },
   { value: 'first_frame', label: '首帧承接（严格）', desc: '上一片段尾帧作为首帧（图生视频），画面衔接最稳，但会忽略其他参考素材' },
 ];
@@ -76,8 +77,38 @@ export function SegmentEditor({ node, seg, index, open, onToggle }: { node: Stor
           )}
           {running > 0 ? <Badge tone="accent">生成中</Badge> : selected?.status === 'succeeded' ? <Badge tone="green">视频 ✓</Badge> : null}
           {busy[`script:${seg.id}`] && <Badge tone="accent">改写中…</Badge>}
+          {seg.attention && <Badge tone="red">需处理</Badge>}
         </div>
       </div>
+      {open && (seg.attention || (seg.repairs ?? []).length > 0) && (
+        <div className="mx-2.5 mb-2 space-y-1.5">
+          {seg.attention && (
+            <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-2 text-[11px] text-rose-200">
+              <span className="flex-1">需要人工处理：{seg.attention}</span>
+              <Button size="xs" variant="outline" onClick={() => upd((s) => (s.attention = null))}>
+                已处理，交回自动队列
+              </Button>
+            </div>
+          )}
+          {(seg.repairs ?? []).length > 0 && (
+            <details className="rounded-lg border border-ink-700 bg-ink-850/60 p-2 text-[11px] text-ink-300">
+              <summary className="cursor-pointer text-ink-200">自动诊断与修复记录（{seg.repairs!.length}）</summary>
+              <ol className="mt-1.5 space-y-1.5">
+                {[...seg.repairs!].reverse().map((r, i) => (
+                  <li key={i} className="border-l-2 border-ink-600 pl-2">
+                    <div className="text-ink-400">
+                      {new Date(r.at).toLocaleString('zh-CN', { hour12: false })} · {CATEGORY_LABEL[r.category as FailureCategory] ?? r.category} · {r.by === 'llm' ? '诊断 Agent' : '规则'}
+                    </div>
+                    <div className="text-ink-200">{r.summary}</div>
+                    <div className="text-accent-300">→ {r.actions.map((a) => `${REPAIR_LABEL[a.type]}${a.instruction ? `（${a.instruction}）` : ''}`).join('；')}</div>
+                    <div className="truncate text-ink-500" title={r.error}>{r.error}</div>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </div>
+      )}
 
       {open && (
         <div className="space-y-3 border-t border-ink-700 p-3">
@@ -117,6 +148,9 @@ export function SegmentEditor({ node, seg, index, open, onToggle }: { node: Stor
               </div>
               <Field label="朴素描述（本片段发生了什么）" hint="可以只写一句大白话，提示词导演 Agent 会把它改写成标准化视频创作脚本">
                 <Textarea value={seg.beat} onChange={(e) => upd((s) => (s.beat = e.target.value))} minRows={2} placeholder="如：林夏递出雨伞，男人留下一把铜钥匙后走进雨里" />
+              </Field>
+              <Field label="开场状态（连戏）" hint="每个人物的位置、朝向、手里拿着什么、服装/妆容状态；承接上一片段结束时的状态">
+                <Textarea value={seg.startState ?? ''} onChange={(e) => upd((s) => (s.startState = e.target.value))} minRows={1} placeholder="如：林夏站在收银台后，右手握着雨伞；男人在门口，风衣滴水" />
               </Field>
               <Field label="与上一片段的承接" hint={c.prev ? `上一片段：${c.prev.node.title} / ${c.prev.segment.title}` : '无可承接的上一片段（首片段且父节点不唯一时不承接）'}>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -161,7 +195,7 @@ export function SegmentEditor({ node, seg, index, open, onToggle }: { node: Stor
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <div className="text-[11px] text-ink-400">任务类型：<Badge tone="blue">{TASK_LABEL[c.taskType]}</Badge></div>
-                <Button size="xs" variant="outline" icon={<Library className="size-3" />} onClick={() => upd((s) => (s.materials = autoMaterials(project, node.characterIds, node.sceneId)))}>
+                <Button size="xs" variant="outline" icon={<Library className="size-3" />} onClick={() => upd((s) => (s.materials = syncAutoMaterials(project, node, s)))}>
                   按元素库自动配置
                 </Button>
               </div>
@@ -183,6 +217,7 @@ export function SegmentEditor({ node, seg, index, open, onToggle }: { node: Stor
               materials={c.materials}
               taskType={c.taskType}
               emptyHint="点击上方按钮，把分镜与朴素描述改写为标准化视频创作脚本"
+              model={c.spec.key}
             />
           )}
 
@@ -256,10 +291,15 @@ function ShotEditor({ shot, index, chars, onChange, onRemove }: { shot: Shot; in
         <Input list="sb-camera" value={shot.camera} onChange={(e) => onChange({ camera: e.target.value })} placeholder="运镜（仅一种）" className="h-6 w-28 text-[11px]" />
         <Input list="sb-size" value={shot.shotSize} onChange={(e) => onChange({ shotSize: e.target.value })} placeholder="景别" className="h-6 w-16 text-[11px]" />
         <Input list="sb-angle" value={shot.angle} onChange={(e) => onChange({ angle: e.target.value })} placeholder="视角" className="h-6 w-24 text-[11px]" />
+        <label className="flex items-center gap-1 text-[11px] text-ink-400" title="机位朝向场景主视角的反方向，站位板与视频会改用反打空镜">
+          <input type="checkbox" checked={!!shot.reverse} onChange={(e) => onChange({ reverse: e.target.checked || undefined })} />
+          反打
+        </label>
         <IconBtn title="删除镜头" onClick={onRemove} className="ml-auto">
           <X className="size-3.5" />
         </IconBtn>
       </div>
+      <Textarea value={shot.blocking ?? ''} onChange={(e) => onChange({ blocking: e.target.value })} minRows={1} placeholder="站位与调度：谁在画面左/中/右、前/中/后景，朝向，从哪走到哪，与道具的接触" className="mb-1.5" />
       <Textarea value={shot.action} onChange={(e) => onChange({ action: e.target.value })} minRows={1} placeholder="主体动作与表情：肢体细化+程度量化，如「缓慢抬手、肩膀微微颤抖」" />
       <div className="mt-1.5 grid grid-cols-3 gap-1.5">
         <Input value={shot.location} onChange={(e) => onChange({ location: e.target.value })} placeholder="位置/空间变化" className="h-7 text-[11px]" />

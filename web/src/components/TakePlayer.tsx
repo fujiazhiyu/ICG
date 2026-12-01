@@ -1,6 +1,7 @@
 import { AlertTriangle, Clapperboard, Clock, Film, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Generation } from '../../../shared/types';
+import { classifyFailure } from '../../../shared/errors';
 import { STATUS_LABEL, isActive } from '../lib/segment';
 import { cx } from './ui';
 
@@ -51,7 +52,7 @@ export function TakePlayer({
           <div className="text-[10px] text-ink-400">{gen!.model} · {gen!.params.duration}s</div>
         </div>
       ) : gen && (gen.status === 'failed' || gen.status === 'expired' || gen.status === 'cancelled') ? (
-        <Placeholder icon={<AlertTriangle className="size-5 text-rose-400" />} title={STATUS_LABEL[gen.status]} desc={gen.error ?? ''} />
+        <Placeholder icon={<AlertTriangle className="size-5 text-rose-400" />} title={gen.error ? `${STATUS_LABEL[gen.status]}：${classifyFailure(gen.error).title}` : STATUS_LABEL[gen.status]} desc={gen.error ?? ''} />
       ) : (
         <Placeholder icon={<Film className="size-5" />} title="尚未生成" desc={fallbackText} />
       )}

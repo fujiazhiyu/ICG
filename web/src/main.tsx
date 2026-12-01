@@ -42,7 +42,7 @@ function TopNav() {
             </span>
             <span className="flex items-center gap-1.5">
               <span className={cx('size-1.5 rounded-full', meta.settings.mockVideo ? 'bg-amber-400' : 'bg-emerald-400')} />
-              视频：{meta.settings.mockVideo ? '模拟模式' : [meta.settings.hasArkKey && 'Seedance', meta.settings.hasSandKey && 'MAGI-2'].filter(Boolean).join(' + ')}
+              视频：{meta.settings.mockVideo ? '模拟模式' : [meta.settings.hasArkKey && 'Seedance', meta.settings.hasSandKey && 'MAGI-2', meta.settings.hasDashscopeKey && '万相'].filter(Boolean).join(' + ')}
             </span>
           </>
         ) : (

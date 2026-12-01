@@ -138,7 +138,7 @@ export default function Studio() {
       <aside className="flex w-[400px] shrink-0 flex-col border-r border-ink-700 bg-ink-850/60">
         <div className="border-b border-ink-700 px-4 py-3">
           <div className="text-sm font-semibold">提示词工坊</div>
-          <div className="mt-0.5 text-[11px] text-ink-400">把朴素的视频提示词改写为符合 Seedance 2.0 官方规范的标准化视频创作脚本</div>
+          <div className="mt-0.5 text-[11px] text-ink-400">把朴素的视频提示词改写为符合官方规范的标准化视频创作脚本（Seedance 2.0 规范为基础，MAGI-2 / 万相按各自参数与写法适配）</div>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
           <Field label="朴素提示词" right={<button className="text-[11px] text-ink-400 hover:text-ink-200" onClick={() => set({ text: '', script: null })}>清空</button>}>
@@ -234,6 +234,7 @@ export default function Studio() {
             materials={tokens}
             taskType={taskType}
             emptyHint="在左侧输入朴素提示词（可附带素材），点击「改写为标准化脚本」"
+            model={d.model}
           />
         </div>
       </main>

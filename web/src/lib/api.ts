@@ -1,4 +1,4 @@
-import type { Generation, Project, ProjectSummary, PublicSettings } from '../../../shared/types';
+import type { AssetImage, AssetImageRole, Generation, PipelineOptions, PipelineState, Project, ProjectSummary, PublicSettings, StageKey } from '../../../shared/types';
 import type { VideoModelSpec } from '../../../shared/models';
 import type { GenInput } from '../../../shared/inputs';
 import type { LlmProtocol } from '../../../shared/llm';
@@ -39,14 +39,31 @@ export const api = {
   meta: () => req<Meta>('GET', '/api/meta'),
   settings: () => req<PublicSettings>('GET', '/api/settings'),
   saveSettings: (patch: Record<string, unknown>) => req<PublicSettings>('PUT', '/api/settings', patch),
-  testSettings: (target: 'llm' | 'ark' | 'sand', channel?: string) => req<{ ok: boolean; message: string }>('POST', '/api/settings/test', { target, channel }),
+  testSettings: (target: 'llm' | 'ark' | 'sand' | 'image' | 'dashscope', channel?: string) => req<{ ok: boolean; message: string }>('POST', '/api/settings/test', { target, channel }),
   llmModels: (channel: string) => req<{ models: { id: string; protocol: LlmProtocol }[] }>('POST', '/api/llm/models', { channel }),
   projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
   project: (id: string) => req<Project>('GET', `/api/projects/${id}`),
   createProject: (p: Partial<Project>) => req<Project>('POST', '/api/projects', p),
   demoProject: () => req<Project>('POST', '/api/projects/demo'),
   importProject: (p: Project) => req<Project>('POST', '/api/projects/import', p),
-  saveProject: (p: Project) => req<{ ok: boolean; updatedAt: number }>('PUT', `/api/projects/${p.id}`, p),
+  /** 按修订号保存；冲突时返回服务端最新版本（由调用方合并后重试） */
+  async saveProject(p: Project): Promise<{ ok: true; rev: number } | { ok: false; conflict: Project }> {
+    const res = await fetch(`/api/projects/${p.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409 && data.project) return { ok: false, conflict: data.project as Project };
+    if (!res.ok) throw new Error(data.error || `保存失败 ${res.status}`);
+    return { ok: true, rev: data.rev };
+  },
+  pipeline: (id: string) => req<{ pipeline: PipelineState; running: boolean; rev: number }>('GET', `/api/projects/${id}/pipeline`),
+  startPipeline: (id: string, body: { from?: StageKey; single?: boolean; force?: StageKey[]; instruction?: string; options?: Partial<PipelineOptions> }) =>
+    req<PipelineState>('POST', `/api/projects/${id}/pipeline/start`, body),
+  stopPipeline: (id: string) => req<PipelineState>('POST', `/api/projects/${id}/pipeline/stop`, {}),
+  pipelineOptions: (id: string, options: Partial<PipelineOptions>) => req<PipelineState>('POST', `/api/projects/${id}/pipeline/options`, options),
+  approve: (id: string, stage: 'review_story' | 'review_keyframes', resume = true) => req<PipelineState>('POST', `/api/projects/${id}/pipeline/approve`, { stage, resume }),
+  genAssetImage: (id: string, assetId: string, role: AssetImageRole, instruction?: string) =>
+    req<{ image: AssetImage; rev: number }>('POST', `/api/projects/${id}/images/asset`, { assetId, role, instruction }),
+  genKeyframeImage: (id: string, nodeId: string, keyframeId: string, instruction?: string) =>
+    req<{ ok: boolean; rev: number }>('POST', `/api/projects/${id}/images/keyframe`, { nodeId, keyframeId, instruction }),
   deleteProject: (id: string) => req('DELETE', `/api/projects/${id}`),
   generations: (q: { projectId?: string; studio?: boolean }) =>
     req<Generation[]>('GET', `/api/generations?${q.projectId ? `projectId=${q.projectId}` : 'studio=1'}`),

@@ -1,7 +1,8 @@
 // 工作台状态：项目文档（自动保存）+ 生成任务 + 创作 Agent 动作与日志
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Asset, Choice, Generation, Project, ProjectPlan, Segment, StoryNode, Variable, VideoScript } from '../../../shared/types';
+import type { AssetImageRole, Choice, Generation, PipelineOptions, PipelineState, Project, ProjectPlan, Segment, StageKey, StoryNode, VideoScript } from '../../../shared/types';
 import { autoLayout } from '../../../shared/graph';
+import { applyGraph, applyPlan, applyStoryboard, type GraphResult, type PlanResult } from '../../../shared/apply';
 import { api, runStream, type StreamEvent } from './api';
 import { compileSegment, isActive } from './segment';
 
@@ -21,6 +22,13 @@ interface WorkspaceCtx {
   mutate: (recipe: (draft: Project) => void) => void;
   saveState: SaveState;
   flush: () => Promise<void>;
+  /** 拉取服务端最新版本（后台流水线 / 生图写入后） */
+  sync: () => Promise<void>;
+  pipeline: PipelineState | null;
+  pipelineRunning: boolean;
+  /** 检查点浮层：剧情概览 / 关键帧画册 */
+  overlay: 'story' | 'keyframes' | null;
+  setOverlay: (v: 'story' | 'keyframes' | null) => void;
   gens: Map<string, Generation>;
   refreshGens: () => Promise<void>;
   selectedNodeId: string | null;
@@ -39,6 +47,14 @@ interface WorkspaceCtx {
     batchScripts: (onlyMissing: boolean) => Promise<void>;
     batchGenerate: (onlyMissing: boolean) => Promise<void>;
     stop: () => void;
+    startPipeline: (opts?: { from?: StageKey; single?: boolean; force?: StageKey[]; instruction?: string; options?: Partial<PipelineOptions> }) => Promise<void>;
+    stopPipeline: () => Promise<void>;
+    approve: (stage: 'review_story' | 'review_keyframes', resume?: boolean) => Promise<void>;
+    setPipelineOptions: (o: Partial<PipelineOptions>) => Promise<void>;
+    genAssetImage: (assetId: string, role: AssetImageRole, instruction?: string) => Promise<void>;
+    genKeyframeImage: (nodeId: string, keyframeId: string, instruction?: string) => Promise<void>;
+    replanKeyframes: (nodeId: string, instruction?: string) => Promise<void>;
+    designAssets: () => Promise<void>;
   };
 }
 
@@ -75,35 +91,92 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
     setLog((l) => [...l.slice(-300), { id: Date.now() + Math.random(), time: Date.now(), stage, message, level }]);
   }, []);
 
-  const save = useCallback(async () => {
+  // ---------- 保存：按修订号乐观并发；冲突时把本地尚未保存的修改重放到服务端最新版本上 ----------
+  const pending = useRef<{ seq: number; recipe: (d: Project) => void }[]>([]);
+  const seq = useRef(0);
+  const saving = useRef<Promise<void> | null>(null);
+
+  const replace = useCallback((next: Project) => {
+    projectRef.current = next;
+    setProject(next);
+  }, []);
+
+  const save = useCallback(async (): Promise<void> => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    if (!dirty.current) return;
-    dirty.current = false;
-    setSaveState('saving');
-    try {
-      await api.saveProject(projectRef.current);
-      setSaveState(dirty.current ? 'dirty' : 'saved');
-    } catch {
-      dirty.current = true;
-      setSaveState('error');
+    if (saving.current) {
+      await saving.current;
+      if (!pending.current.length) return;
     }
-  }, []);
+    if (!pending.current.length) {
+      dirty.current = false;
+      return;
+    }
+    const run = (async () => {
+      setSaveState('saving');
+      try {
+        for (let attempt = 0; attempt < 6 && pending.current.length; attempt++) {
+          const sentSeq = seq.current;
+          const r = await api.saveProject(projectRef.current);
+          if (r.ok) {
+            pending.current = pending.current.filter((x) => x.seq > sentSeq);
+            replace({ ...projectRef.current, rev: r.rev });
+          } else {
+            const rebased = structuredClone(r.conflict);
+            for (const x of pending.current) {
+              try {
+                x.recipe(rebased);
+              } catch {
+                /* 该修改在新版本上已不适用 */
+              }
+            }
+            rebased.rev = r.conflict.rev;
+            replace(rebased);
+          }
+        }
+        dirty.current = pending.current.length > 0;
+        setSaveState(dirty.current ? 'dirty' : 'saved');
+      } catch {
+        dirty.current = true;
+        setSaveState('error');
+      }
+    })();
+    saving.current = run;
+    try {
+      await run;
+    } finally {
+      saving.current = null;
+    }
+  }, [replace]);
 
   const mutate = useCallback(
     (recipe: (draft: Project) => void) => {
       const next = structuredClone(projectRef.current);
       recipe(next);
       next.updatedAt = Date.now();
-      projectRef.current = next;
-      setProject(next);
+      pending.current.push({ seq: ++seq.current, recipe });
+      replace(next);
       dirty.current = true;
       setSaveState('dirty');
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => void save(), 700);
     },
-    [save],
+    [save, replace],
   );
+
+  /** 拉取服务端最新版本：有未保存修改时走保存（冲突自动合并），否则直接替换 */
+  const sync = useCallback(async () => {
+    if (pending.current.length || saving.current) {
+      await save();
+      // 保存成功但服务端版本可能更新（例如只有 rev 不同），继续检查
+    }
+    try {
+      const latest = await api.project(projectRef.current.id);
+      if (!pending.current.length && (latest.rev ?? 0) !== (projectRef.current.rev ?? 0)) replace(latest);
+    } catch {
+      /* ignore */
+    }
+  }, [save, replace]);
 
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
@@ -135,24 +208,32 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
     return () => clearInterval(t);
   }, [refreshGens, anyActive]);
 
-  // 片段尚未选定视频时，自动选中最新的成功结果
+  // ---------- 流水线状态与服务端修订号轮询 ----------
+  const [pipeline, setPipeline] = useState<PipelineState | null>(null);
+  const [overlay, setOverlay] = useState<'story' | 'keyframes' | null>(null);
+  const lastWaiting = useRef<string | null>(null);
+  // 流水线停在检查点时自动打开对应的检查视图
   useEffect(() => {
-    const p = projectRef.current;
-    const picks: [string, string, string][] = [];
-    for (const n of p.nodes)
-      for (const s of n.segments) {
-        if (s.selectedTakeId && gens.get(s.selectedTakeId)?.status === 'succeeded') continue;
-        const ok = s.takeIds.map((id) => gens.get(id)).filter((g) => g?.status === 'succeeded') as Generation[];
-        if (ok.length && s.selectedTakeId !== ok[ok.length - 1].id) picks.push([n.id, s.id, ok.sort((a, b) => a.createdAt - b.createdAt)[ok.length - 1].id]);
-      }
-    if (picks.length)
-      mutate((d) => {
-        for (const [nid, sid, gid] of picks) {
-          const seg = findSegment(d, nid, sid);
-          if (seg) seg.selectedTakeId = gid;
-        }
-      });
-  }, [gens, mutate]);
+    const w = pipeline?.status === 'waiting_review' ? pipeline.current : null;
+    if (w && w !== lastWaiting.current) setOverlay(w === 'review_story' ? 'story' : 'keyframes');
+    lastWaiting.current = w;
+  }, [pipeline?.status, pipeline?.current]);
+  const [pipelineRunning, setPipelineRunning] = useState(false);
+  const pollPipeline = useCallback(async () => {
+    try {
+      const r = await api.pipeline(projectRef.current.id);
+      setPipeline(r.pipeline);
+      setPipelineRunning(r.running);
+      if (r.rev !== (projectRef.current.rev ?? 0)) await sync();
+    } catch {
+      /* ignore */
+    }
+  }, [sync]);
+  useEffect(() => {
+    void pollPipeline();
+    const t = setInterval(() => void pollPipeline(), pipelineRunning || anyActive ? 2000 : 6000);
+    return () => clearInterval(t);
+  }, [pollPipeline, pipelineRunning, anyActive]);
 
   // ---------- Harness 动作 ----------
   const withBusy = useCallback(async <T,>(key: string, label: string, fn: () => Promise<T>): Promise<T> => {
@@ -190,15 +271,9 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
     const runPlanRefresh: WorkspaceCtx['actions']['runPlanRefresh'] = async (input) =>
       withBusy('plan', '策划中…', async () => {
         try {
-          const r = await runStream<{ title: string; plan: ProjectPlan; assets: Asset[]; variables: Variable[]; llm: string }>('/api/harness/plan', { ...input, ratio: projectRef.current.settings.ratio }, onEv('策划'));
-          mutate((d) => {
-            d.title = r.title;
-            d.plan = r.plan;
-            const keep = d.assets.filter((a) => a.images.length > 0);
-            d.assets = [...keep, ...r.assets.filter((a) => !keep.some((k) => k.name === a.name && k.kind === a.kind))];
-            d.variables = r.variables;
-          });
-          pushLog('策划', `完成：《${r.title}》，${r.assets.length} 个元素、${r.variables.length} 个变量（${r.llm}）`, 'success');
+          const r = await runStream<PlanResult & { llm: string }>('/api/harness/plan', { ...input, ratio: projectRef.current.settings.ratio }, onEv('策划'));
+          mutate((d) => applyPlan(d, r));
+          pushLog('策划', `完成：《${r.title}》，${r.assets.length} 个主要人物（${r.llm}）`, 'success');
         } finally {
           clearProgress('策划');
         }
@@ -207,11 +282,8 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
     const runGraph: WorkspaceCtx['actions']['runGraph'] = async (instruction) =>
       withBusy('graph', '搭建剧情树…', async () => {
         try {
-          const r = await runStream<{ nodes: StoryNode[]; startNodeId: string; llm: string }>('/api/harness/graph', { project: projectRef.current, instruction }, onEv('剧情树'));
-          mutate((d) => {
-            d.nodes = r.nodes;
-            d.startNodeId = r.startNodeId;
-          });
+          const r = await runStream<GraphResult & { llm: string }>('/api/harness/graph', { project: projectRef.current, instruction }, onEv('剧情树'));
+          mutate((d) => applyGraph(d, r));
           const endings = r.nodes.filter((n) => n.kind === 'ending').length;
           pushLog('剧情树', `完成：${r.nodes.length} 个节点、${endings} 个结局（${r.llm}）`, 'success');
         } finally {
@@ -225,10 +297,7 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
       await withBusy(`sb:${nodeId}`, '分镜中…', async () => {
         try {
           const r = await runStream<{ segments: Segment[]; llm: string }>('/api/harness/storyboard', { project: projectRef.current, nodeId, instruction }, onEv('分镜'));
-          mutate((d) => {
-            const n = findNode(d, nodeId);
-            if (n) n.segments = r.segments;
-          });
+          mutate((d) => applyStoryboard(d, nodeId, r.segments));
           pushLog('分镜', `「${node.title}」→ ${r.segments.length} 个片段、${r.segments.reduce((a, s) => a + s.shots.length, 0)} 个镜头（${r.llm}）`, 'success');
         } finally {
           clearProgress('分镜');
@@ -287,7 +356,8 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
         setGens((m) => new Map(m).set(g.id, g));
         mutate((d) => {
           const s = findSegment(d, nodeId, segmentId);
-          if (s) s.takeIds.push(g.id);
+          if (s && !s.takeIds.includes(g.id)) s.takeIds.push(g.id);
+          if (s) s.attention = null;
         });
         if (g.status === 'failed') pushLog('视频', `「${node.title} / ${seg.title}」提交失败：${g.error}`, 'error');
         else pushLog('视频', `「${node.title} / ${seg.title}」已提交 ${c.spec.label}（${c.params.duration}s · ${c.params.resolution}${g.mock ? ' · 模拟' : ''}）`);
@@ -295,120 +365,65 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
       });
     };
 
-    const batch = async (stage: string, items: { label: string; run: () => Promise<unknown> }[]) => {
-      stopFlag.current = false;
-      if (!items.length) {
-        pushLog(stage, '没有需要处理的项目');
-        return;
-      }
-      await withBusy(`batch:${stage}`, `${stage} 0/${items.length}`, async () => {
-        let ok = 0;
-        for (let i = 0; i < items.length; i++) {
-          if (stopFlag.current) {
-            pushLog(stage, '已停止批量任务', 'error');
-            break;
-          }
-          setBusy((b) => ({ ...b, [`batch:${stage}`]: `${stage} ${i + 1}/${items.length}` }));
-          try {
-            await items[i].run();
-            ok++;
-          } catch (e) {
-            pushLog(stage, `${items[i].label} 失败：${(e as Error).message}`, 'error');
-          }
-        }
-        pushLog(stage, `批量完成 ${ok}/${items.length}`, ok === items.length ? 'success' : 'info');
-      });
+    const startPipeline: WorkspaceCtx['actions']['startPipeline'] = async (opts = {}) => {
+      await save();
+      const st = await api.startPipeline(projectRef.current.id, opts);
+      setPipeline(st);
+      setPipelineRunning(true);
     };
-
-    const batchStoryboards: WorkspaceCtx['actions']['batchStoryboards'] = (onlyMissing) =>
-      batch(
-        '分镜',
-        projectRef.current.nodes.filter((n) => !onlyMissing || n.segments.length === 0).map((n) => ({ label: n.title, run: () => runStoryboard(n.id) })),
-      );
-
-    const batchScripts: WorkspaceCtx['actions']['batchScripts'] = (onlyMissing) =>
-      batch(
-        '脚本',
-        projectRef.current.nodes.flatMap((n) =>
-          n.segments.filter((s) => !onlyMissing || !s.script).map((s) => ({ label: `${n.title}/${s.title}`, run: () => runScript(n.id, s.id) })),
-        ),
-      );
-
-    const batchGenerate: WorkspaceCtx['actions']['batchGenerate'] = async (onlyMissing) => {
-      // 按剧情顺序（BFS）提交，承接模式需要等待上一片段完成，这里只提交可立即生成的片段
-      const p = projectRef.current;
-      const order: StoryNode[] = [];
-      const seen = new Set<string>();
-      const q = [p.startNodeId ?? p.nodes[0]?.id].filter(Boolean) as string[];
-      while (q.length) {
-        const id = q.shift()!;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const n = findNode(p, id);
-        if (!n) continue;
-        order.push(n);
-        n.choices.forEach((c) => c.targetId && q.push(c.targetId));
-      }
-      p.nodes.forEach((n) => !seen.has(n.id) && order.push(n));
-      let pending = order.flatMap((n) =>
-        n.segments
-          .filter((s) => s.script && (!onlyMissing || (!s.selectedTakeId && !s.takeIds.some((t) => isActive(gensRef.current.get(t))))))
-          .map((s) => ({ nodeId: n.id, segId: s.id, label: `${n.title}/${s.title}` })),
-      );
-      if (!pending.length) {
-        pushLog('视频', '没有需要生成的片段');
-        return;
-      }
-      stopFlag.current = false;
-      const total = pending.length;
-      const deadline = Date.now() + 45 * 60_000;
-      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-      await withBusy('batch:视频', `视频 0/${total}`, async () => {
-        let ok = 0;
-        // 依赖感知：承接模式的片段会等待上一片段生成完成后再提交（尾帧 → 首帧链式生成）
-        while (pending.length && !stopFlag.current && Date.now() < deadline) {
-          let progressed = false;
-          const next: typeof pending = [];
-          for (const it of pending) {
-            if (stopFlag.current) break;
-            const pp = projectRef.current;
-            const nn = findNode(pp, it.nodeId);
-            const ss = nn && findSegment(pp, it.nodeId, it.segId);
-            if (!nn || !ss) continue;
-            const c = compileSegment(pp, nn, ss, gensRef.current);
-            if (c.waitingPrev) {
-              // 上一片段不在本批次且没有进行中的任务时，无法等待
-              const prevBusy = c.prev && (c.prev.segment.takeIds.some((t) => isActive(gensRef.current.get(t))) || pending.some((x) => x.segId === c.prev!.segment.id));
-              if (prevBusy) next.push(it);
-              else pushLog('视频', `${it.label} 跳过：${c.blockers[0]}`, 'error');
-              continue;
-            }
-            if (c.blockers.length) {
-              pushLog('视频', `${it.label} 跳过：${c.blockers[0]}`, 'error');
-              continue;
-            }
-            try {
-              const g = await generate(it.nodeId, it.segId);
-              if (g && g.status !== 'failed') ok++;
-              progressed = true;
-              setBusy((b) => ({ ...b, 'batch:视频': `视频 ${ok}/${total}` }));
-              if (c.spec.provider === 'magi') await sleep(3500); // Sand AI 默认 20 次/分钟创建限额
-            } catch (e) {
-              pushLog('视频', `${it.label} 失败：${(e as Error).message}`, 'error');
-            }
-          }
-          pending = next;
-          if (pending.length && !progressed) {
-            setBusy((b) => ({ ...b, 'batch:视频': `视频 ${ok}/${total} · 等待上一片段（${pending.length}）` }));
-            await sleep(5000);
-            await refreshGens();
-            await sleep(300); // 等待自动选中最新结果
-          }
-        }
-        if (stopFlag.current) pushLog('视频', '已停止批量生成', 'error');
-        pushLog('视频', `批量提交完成 ${ok}/${total}${pending.length ? `，${pending.length} 个片段仍在等待上一片段` : ''}`, ok === total ? 'success' : 'info');
-      });
+    const stopPipeline = async () => {
+      setPipeline(await api.stopPipeline(projectRef.current.id));
     };
+    const approve: WorkspaceCtx['actions']['approve'] = async (stage, resume = true) => {
+      await save();
+      const st = await api.approve(projectRef.current.id, stage, resume);
+      setPipeline(st);
+      await sync();
+    };
+    const setPipelineOptions = async (o: Partial<PipelineOptions>) => {
+      setPipeline(await api.pipelineOptions(projectRef.current.id, o));
+    };
+    const batchStoryboards: WorkspaceCtx['actions']['batchStoryboards'] = (onlyMissing) => startPipeline({ from: 'storyboard', single: true, force: onlyMissing ? [] : ['storyboard'] });
+    const batchScripts: WorkspaceCtx['actions']['batchScripts'] = (onlyMissing) => startPipeline({ from: 'scripts', single: true, force: onlyMissing ? [] : ['scripts'] });
+    const batchGenerate: WorkspaceCtx['actions']['batchGenerate'] = () => startPipeline({ from: 'videos', single: true });
+
+    const genAssetImage: WorkspaceCtx['actions']['genAssetImage'] = async (assetId, role, instruction) =>
+      withBusy(`img:${assetId}:${role}`, '生成中…', async () => {
+        await save();
+        await api.genAssetImage(projectRef.current.id, assetId, role, instruction);
+        await sync();
+      });
+    const genKeyframeImage: WorkspaceCtx['actions']['genKeyframeImage'] = async (nodeId, keyframeId, instruction) =>
+      withBusy(`kf:${keyframeId}`, '生成中…', async () => {
+        await save();
+        try {
+          await api.genKeyframeImage(projectRef.current.id, nodeId, keyframeId, instruction);
+        } finally {
+          await sync();
+        }
+      });
+    const replanKeyframes: WorkspaceCtx['actions']['replanKeyframes'] = async (nodeId, instruction) =>
+      withBusy(`kfplan:${nodeId}`, '规划画格…', async () => {
+        await save();
+        try {
+          await runStream('/api/projects/' + projectRef.current.id + '/keyframes/plan', { nodeId, instruction }, onEv('关键帧'));
+          pushLog('关键帧', '画格已重新规划并生成', 'success');
+        } finally {
+          clearProgress('关键帧');
+          await sync();
+        }
+      });
+    const designAssets = async () =>
+      withBusy('design', '设计中…', async () => {
+        await save();
+        try {
+          const r = await runStream<{ updated: number; added: number; llm: string }>('/api/projects/' + projectRef.current.id + '/assets/design', {}, onEv('元素设计'));
+          pushLog('元素设计', `完成：${r.updated} 个元素更新、${r.added} 个新增（${r.llm}）`, 'success');
+        } finally {
+          clearProgress('元素设计');
+          await sync();
+        }
+      });
 
     return {
       runPlanRefresh,
@@ -422,9 +437,18 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
       batchGenerate,
       stop: () => {
         stopFlag.current = true;
+        void stopPipeline();
       },
+      startPipeline,
+      stopPipeline,
+      approve,
+      setPipelineOptions,
+      genAssetImage,
+      genKeyframeImage,
+      replanKeyframes,
+      designAssets,
     };
-  }, [mutate, onEv, pushLog, withBusy, refreshGens]);
+  }, [mutate, onEv, pushLog, withBusy, save, sync]);
 
   const value: WorkspaceCtx = {
     project,
@@ -432,6 +456,11 @@ export function WorkspaceProvider({ initial, children }: { initial: Project; chi
     mutate,
     saveState,
     flush: save,
+    sync,
+    pipeline,
+    pipelineRunning,
+    overlay,
+    setOverlay,
     gens,
     refreshGens,
     selectedNodeId,

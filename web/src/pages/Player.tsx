@@ -1,7 +1,7 @@
 import { ArrowLeft, Crown, Flag, Lock, RotateCcw, Skull, SkipForward, Star, Undo2, Variable as VarIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import type { Generation, Project, StoryNode } from '../../../shared/types';
+import type { Generation, Keyframe, Project, StoryNode } from '../../../shared/types';
 import { applyEffects, choiceAvailable, describeCondition, initVars, type VarState } from '../../../shared/graph';
 import { renderPrompt, tokenizeMaterials } from '../../../shared/compiler';
 import { api } from '../lib/api';
@@ -67,6 +67,16 @@ export default function Player() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node, phase]);
 
+  const okTake = (id: string | null | undefined) => {
+    const g = id ? gens.get(id) : undefined;
+    return g?.status === 'succeeded' && (g.videoUrl || g.mock) ? g : undefined;
+  };
+  const nodeHasVideo = !!node?.segments.some((s) => okTake(s.selectedTakeId));
+  /** 没有任何视频的节点：按漫画画格播放（抉择/结局画格留给抉择与结局画面） */
+  const comic = useMemo(() => (node && !nodeHasVideo ? (node.keyframes ?? []).filter((k) => k.kind !== 'choice' && k.kind !== 'ending') : []), [node, nodeHasVideo]);
+  const segKf = seg && node ? node.keyframes?.find((k) => k.kind === 'segment' && k.segmentId === seg.id) : undefined;
+  const choiceKf = node?.keyframes?.find((k) => k.kind === 'choice' || k.kind === 'ending');
+
   const fallbackPrompt = useMemo(() => {
     if (!seg) return '';
     if (seg.script) return renderPrompt(seg.script, { materials: tokenizeMaterials(seg.materials) });
@@ -121,9 +131,13 @@ export default function Player() {
       <div className="flex min-h-0 flex-1">
         <div className="relative flex min-w-0 flex-1 items-center justify-center p-6">
           <div className="relative max-h-full w-full" style={{ aspectRatio: `${rw} / ${rh}`, maxWidth: `calc((100vh - 120px) * ${rw / rh})` }}>
-            {phase === 'play' && seg ? (
+            {phase === 'play' && comic.length > 0 ? (
+              <Slides key={`comic-${node.id}`} slides={comic} onEnded={endOfNode} />
+            ) : phase === 'play' && seg ? (
               take?.status === 'succeeded' && take.videoUrl ? (
                 <TakePlayer key={`${node.id}-${seg.id}`} gen={take} autoPlay controls={false} onEnded={nextSeg} ratio={project.settings.ratio} className="size-full rounded-xl" />
+              ) : segKf?.image ? (
+                <Slides key={`kf-${node.id}-${seg.id}`} slides={[segKf]} perSlideMs={Math.min(seg.durationSec > 0 ? seg.durationSec : 6, 7) * 1000} onEnded={nextSeg} />
               ) : (
                 <div className="size-full overflow-hidden rounded-xl">
                   <MockVideo key={`${node.id}-${seg.id}`} text={fallbackPrompt} duration={Math.min(seg.durationSec > 0 ? seg.durationSec : 6, 8)} autoPlay onEnded={nextSeg} />
@@ -134,8 +148,10 @@ export default function Player() {
                 {(() => {
                   const last = node.segments[node.segments.length - 1];
                   const g = last?.selectedTakeId ? gens.get(last.selectedTakeId) : null;
-                  return g?.lastFrameUrl ? <img src={g.lastFrameUrl} className="size-full object-contain opacity-60" /> : <div className="size-full bg-gradient-to-br from-ink-800 to-black" />;
+                  const url = g?.lastFrameUrl || choiceKf?.image?.url;
+                  return url ? <img src={url} className="size-full object-contain opacity-60" /> : <div className="size-full bg-gradient-to-br from-ink-800 to-black" />;
                 })()}
+                {choiceKf?.caption && !g0(node, gens) && <div className="absolute inset-x-0 top-6 text-center text-sm text-white/80">{choiceKf.caption}</div>}
               </div>
             )}
 
@@ -216,6 +232,40 @@ export default function Player() {
             </ol>
           </aside>
         )}
+      </div>
+    </div>
+  );
+}
+
+function g0(node: StoryNode, gens: Map<string, Generation>) {
+  const last = node.segments[node.segments.length - 1];
+  return last?.selectedTakeId ? gens.get(last.selectedTakeId)?.lastFrameUrl : null;
+}
+
+/** 关键帧画格幻灯（无视频时的剧情预演）：缓慢推近 + 旁白字幕 */
+function Slides({ slides, perSlideMs = 4200, onEnded }: { slides: Keyframe[]; perSlideMs?: number; onEnded: () => void }) {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (i + 1 < slides.length) setI(i + 1);
+      else onEnded();
+    }, perSlideMs);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [i, slides.length, perSlideMs]);
+  const k = slides[Math.min(i, slides.length - 1)];
+  return (
+    <div className="relative size-full overflow-hidden rounded-xl bg-black">
+      {k.image ? (
+        <img key={k.id} src={k.image.url} className="kenburns size-full object-cover" style={{ animationDuration: `${perSlideMs}ms` }} />
+      ) : (
+        <div className="flex size-full items-center justify-center p-10 text-center text-sm leading-relaxed text-white/70">{k.prompt}</div>
+      )}
+      {k.caption && (
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-8 pt-12 pb-6 text-center text-base text-white">{k.caption}</div>
+      )}
+      <div className="absolute top-3 left-3 rounded-full bg-black/50 px-2 py-0.5 text-[10px] text-white/70">
+        关键帧预演 {i + 1}/{slides.length}
       </div>
     </div>
   );
